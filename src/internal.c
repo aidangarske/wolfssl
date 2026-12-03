@@ -22982,6 +22982,23 @@ static int SanityCheckMsgReceived(WOLFSSL* ssl, byte type)
     return 0;
 }
 
+/* A new handshake on this object must keep its messages again for EdDSA
+ * and SM2, as a resumed one stopped keeping them. */
+void wolfssl_local_ResetCacheMessages(WOLFSSL* ssl)
+{
+#if !defined(WOLFSSL_NO_CLIENT_AUTH) && \
+               ((defined(WOLFSSL_SM2) && defined(WOLFSSL_SM3)) || \
+                (defined(HAVE_ED25519) && !defined(NO_ED25519_CLIENT_AUTH)) || \
+                (defined(HAVE_ED448) && !defined(NO_ED448_CLIENT_AUTH)))
+    ssl->options.cacheMessages = ssl->options.side == WOLFSSL_SERVER_END ||
+                                      ssl->buffers.keyType == ed25519_sa_algo ||
+                                      ssl->buffers.keyType == ed448_sa_algo ||
+                                      ssl->buffers.keyType == sm2_sa_algo;
+#else
+    (void)ssl;
+#endif
+}
+
 #if !defined(WOLFSSL_NO_CLIENT_AUTH) && \
            ((defined(WOLFSSL_SM2) && defined(WOLFSSL_SM3)) || \
             (defined(HAVE_ED25519) && !defined(NO_ED25519_CLIENT_AUTH)) || \
@@ -23013,6 +23030,7 @@ static int ResetHandshakeStateForReneg(WOLFSSL* ssl)
 {
     WOLFSSL_MSG("Reset handshake state");
     XMEMSET(&ssl->msgsReceived, 0, sizeof(MsgsReceived));
+    wolfssl_local_ResetCacheMessages(ssl);
     ssl->options.serverState = NULL_STATE;
     ssl->options.clientState = NULL_STATE;
     ssl->options.connectState = CONNECT_BEGIN;
@@ -41712,6 +41730,18 @@ int SendCertificateVerify(WOLFSSL* ssl)
 
         case TLS_ASYNC_DO:
         {
+        #if (defined(HAVE_ED25519) || defined(HAVE_ED448) || \
+             (defined(WOLFSSL_SM2) && defined(WOLFSSL_SM3))) && \
+            !defined(WOLFSSL_NO_CLIENT_AUTH)
+            /* These sign the kept handshake messages, never an empty one. */
+            if ((args->sigAlgo == ed25519_sa_algo ||
+                    args->sigAlgo == ed448_sa_algo ||
+                    args->sigAlgo == sm2_sa_algo) &&
+                    (ssl->hsHashes->messages == NULL ||
+                     ssl->hsHashes->length == 0)) {
+                ERROR_OUT(BAD_STATE_E, exit_scv);
+            }
+        #endif
         #ifdef HAVE_ECC
             if (ssl->hsType == DYNAMIC_TYPE_ECC) {
                 ecc_key* key = (ecc_key*)ssl->hsKey;
@@ -46229,6 +46259,19 @@ static int AddPSKtoPreMasterSecret(WOLFSSL* ssl)
 
             case TLS_ASYNC_DO:
             {
+            #if (defined(HAVE_ED25519) || defined(HAVE_ED448) || \
+                 (defined(WOLFSSL_SM2) && defined(WOLFSSL_SM3))) && \
+                !defined(WOLFSSL_NO_CLIENT_AUTH)
+                /* These verify the kept handshake messages, never an empty
+                 * one. */
+                if ((ssl->options.peerSigAlgo == ed25519_sa_algo ||
+                        ssl->options.peerSigAlgo == ed448_sa_algo ||
+                        ssl->options.peerSigAlgo == sm2_sa_algo) &&
+                        (ssl->hsHashes->messages == NULL ||
+                         ssl->hsHashes->prevLen == 0)) {
+                    ERROR_OUT(BAD_STATE_E, exit_dcv);
+                }
+            #endif
             #ifndef NO_RSA
                 if (ssl->peerRsaKey != NULL && ssl->peerRsaKeyPresent != 0) {
                     WOLFSSL_MSG("Doing RSA peer cert verify");
