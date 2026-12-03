@@ -28692,7 +28692,10 @@ static int test_wolfSSL_d2i_OCSP_CERTID(void)
 #if (defined(OPENSSL_ALL) || defined(WOLFSSL_HAPROXY)) && defined(HAVE_OCSP)
     WOLFSSL_OCSP_CERTID* certIdGood = NULL;
     WOLFSSL_OCSP_CERTID* certIdBad = NULL;
+    WOLFSSL_OCSP_CERTID* certIdReuse = NULL;
     const unsigned char* rawCertIdPtr = NULL;
+    const unsigned char* badCertIdPtr = NULL;
+    const unsigned char badCertId[] = { 0x30, 0x03, 0x02, 0x01, 0x00 };
 
     const unsigned char rawCertId[] = {
         0x30, 0x49, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05,
@@ -28747,6 +28750,19 @@ static int test_wolfSSL_d2i_OCSP_CERTID(void)
                                                        sizeof(rawCertId)));
         ExpectNull(certIdBad = wolfSSL_d2i_OCSP_CERTID(&certId, &rawCertIdPtr, 0));
     }
+
+    /* A cert ID that a decode failed into is still the caller's to free. */
+    rawCertIdPtr = &rawCertId[0];
+    badCertIdPtr = &badCertId[0];
+    ExpectNotNull(wolfSSL_d2i_OCSP_CERTID(&certIdReuse, &rawCertIdPtr,
+                                          sizeof(rawCertId)));
+    ExpectNull(wolfSSL_d2i_OCSP_CERTID(&certIdReuse, &badCertIdPtr,
+                                       sizeof(badCertId)));
+    ExpectNotNull(certIdReuse);
+    if (certIdReuse != NULL) {
+        ExpectNull(certIdReuse->status);
+    }
+    wolfSSL_OCSP_CERTID_free(certIdReuse);
 #endif
     return EXPECT_RESULT();
 }

@@ -1662,6 +1662,11 @@ WOLFSSL_OCSP_CERTID* wolfSSL_d2i_OCSP_CERTID(WOLFSSL_OCSP_CERTID** cidOut,
         if (isAllocated) {
             XFREE(cid, NULL, DYNAMIC_TYPE_OPENSSL);
         }
+        else {
+            /* The caller still owns cid and frees it later. */
+            cid->status = NULL;
+            cid->ownStatus = 0;
+        }
         return NULL;
     }
 
