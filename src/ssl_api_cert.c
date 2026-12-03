@@ -3158,13 +3158,19 @@ WOLFSSL_X509* wolfSSL_get_peer_certificate(WOLFSSL* ssl)
 WOLF_STACK_OF(WOLFSSL_X509)* wolfSSL_get_peer_cert_chain(const WOLFSSL* ssl)
 {
     WOLF_STACK_OF(WOLFSSL_X509)* ret = NULL;
+    int kept = 0;
 
     WOLFSSL_ENTER("wolfSSL_get_peer_cert_chain");
 
     if (ssl != NULL) {
-        /* Try to populate when not present or empty. */
+        /* The server keeps the leaf apart: its stack is empty for a chain
+         * of one. Any other empty stack is not of this session's chain. */
+        if (ssl->options.side == WOLFSSL_SERVER_END) {
+            kept = 1;
+        }
         if ((ssl->peerCertChain == NULL) ||
-                (wolfSSL_sk_X509_num(ssl->peerCertChain) == 0)) {
+                ((wolfSSL_sk_X509_num(ssl->peerCertChain) == 0) &&
+                 (ssl->session->chain.count > kept))) {
             wolfSSL_set_peer_cert_chain((WOLFSSL*)ssl);
         }
         ret = ssl->peerCertChain;
@@ -3381,12 +3387,15 @@ WOLF_STACK_OF(WOLFSSL_X509)* wolfSSL_set_peer_cert_chain(WOLFSSL* ssl)
 
     if (sk != NULL) {
         if (ssl->options.side == WOLFSSL_SERVER_END) {
-            /* Replace any peer kept from a previous call. */
-            if (ssl->session->peer != NULL) {
-                wolfSSL_X509_free(ssl->session->peer);
-            }
+            WOLFSSL_X509* leaf = wolfSSL_sk_X509_shift(sk);
 
-            ssl->session->peer = wolfSSL_sk_X509_shift(sk);
+            /* A peer already kept may be in a caller's hands: keep it. */
+            if (ssl->session->peer == NULL) {
+                ssl->session->peer = leaf;
+            }
+            else {
+                wolfSSL_X509_free(leaf);
+            }
             ssl->session->peerVerifyRet = ssl->peerVerifyRet;
         }
         if (ssl->peerCertChain != NULL) {
