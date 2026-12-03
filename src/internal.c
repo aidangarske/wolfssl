@@ -18280,13 +18280,14 @@ static int ProcessPeerCertIsDupWaivedCA(const WOLFSSL* ssl, const Signer* s)
     return 0;
 }
 
-/* Add a chain CA the verify callback accepted to the connection's list. */
-static int ProcessPeerCertAddWaivedCA(WOLFSSL* ssl, buffer* cert)
+/* Add a chain CA to the connection's list: WOLFSSL_TEMP_CA when the verify
+ * callback accepted it, WOLFSSL_CHAIN_CA while its staple is unchecked. */
+static int ProcessPeerCertAddWaivedCA(WOLFSSL* ssl, buffer* cert, int type)
 {
     Signer* s = NULL;
     int ret;
 
-    ret = ProcessPeerCertMakeChainSigner(ssl, cert, WOLFSSL_TEMP_CA, &s);
+    ret = ProcessPeerCertMakeChainSigner(ssl, cert, type, &s);
     if (ret == 0 && s != NULL) {
         if (ProcessPeerCertIsDupWaivedCA(ssl, s)) {
             FreeSigner(s, SSL_CM(ssl)->heap);
@@ -18300,17 +18301,47 @@ static int ProcessPeerCertAddWaivedCA(WOLFSSL* ssl, buffer* cert)
     return ret;
 }
 
-static int ProcessPeerCertIsWaivedCA(WOLFSSL* ssl, const Signer* ca)
+/* Returns the type ca was added to the connection's list with, or 0 when it is
+ * not on the list. */
+static int ProcessPeerCertListedCAType(WOLFSSL* ssl, const Signer* ca)
 {
     const Signer* s;
 
     for (s = ssl->waivedCAs; s != NULL; s = s->next) {
         if (s == ca)
-            return 1;
+            return s->type;
     }
 
     return 0;
 }
+
+#if defined(HAVE_OCSP) && defined(HAVE_CERTIFICATE_STATUS_REQUEST) && \
+    defined(WOLFSSL_TLS13) && !defined(NO_TLS)
+/* Add the chain CAs whose staples checked out to the cert manager, as one is
+ * added when no staple is pending. */
+static int ProcessPeerCertKeepStapledCAs(WOLFSSL* ssl, ProcPeerCertArgs* args)
+{
+    int ret = 0;
+    int i;
+    DerBuffer* add = NULL;
+
+    for (i = args->totalCerts - 1; i > 0; i--) {
+        if ((ssl->stapledCAs[i / 8] & (byte)(1 << (i % 8))) == 0)
+            continue;
+        ret = AllocDer(&add, args->certs[i].length, CA_TYPE, ssl->heap);
+        if (ret == 0) {
+            XMEMCPY(add->buffer, args->certs[i].buffer, args->certs[i].length);
+            ret = AddCA(SSL_CM(ssl), &add, WOLFSSL_CHAIN_CA, NO_VERIFY);
+            if (ret == WOLFSSL_SUCCESS)
+                ret = 0;
+        }
+        if (ret != 0)
+            break;
+    }
+
+    return ret;
+}
+#endif
 #endif /* !NO_ASN */
 
 static void FreeProcPeerCertArgs(WOLFSSL* ssl, void* pArgs)
@@ -18803,7 +18834,7 @@ PRAGMA_GCC_DIAG_POP
     /* The check above searched the cert manager only; redo it on the key. */
     if (sigRet != 0 && args->dCert->ca != NULL &&
             args->dCert->ca->publicKey != NULL &&
-            ProcessPeerCertIsWaivedCA(ssl, args->dCert->ca)) {
+            ProcessPeerCertListedCAType(ssl, args->dCert->ca) != 0) {
         sigRet = CheckCertSignaturePubKey(cert->buffer, cert->length,
             ssl->heap, args->dCert->ca->publicKey,
             args->dCert->ca->pubKeySize, (int)args->dCert->ca->keyOID);
@@ -19312,6 +19343,7 @@ static int ProcessPeerCertLeafRevocation(WOLFSSL* ssl, ProcPeerCertArgs* args,
                     *pRet = ret;
                     return 1;
                 }
+                args->staplesChecked = 1;
                 if (ret > 0) {
                     /* Acknowledged but nothing stapled for the leaf, so
                      * the status is unknown: look it up after all. */
@@ -20257,6 +20289,10 @@ int ProcessPeerCerts(WOLFSSL* ssl, byte* input, word32* inOutIdx,
          defined(HAVE_CERTIFICATE_STATUS_REQUEST_V2))
         XMEMSET(ssl->csrLookupDone, 0, sizeof(ssl->csrLookupDone));
     #endif
+    #if defined(HAVE_OCSP) && defined(HAVE_CERTIFICATE_STATUS_REQUEST) && \
+        defined(WOLFSSL_TLS13) && !defined(NO_TLS)
+        XMEMSET(ssl->stapledCAs, 0, sizeof(ssl->stapledCAs));
+    #endif
     #ifdef WOLFSSL_HAVE_HS_SUSPEND
         ssl->async->freeArgs = FreeProcPeerCertArgs;
     #endif
@@ -20628,6 +20664,11 @@ int ProcessPeerCerts(WOLFSSL* ssl, byte* input, word32* inOutIdx,
                 #endif
                     int preCbRet;
                     int caIsTemp = 0;
+                #if defined(HAVE_OCSP) && \
+                    defined(HAVE_CERTIFICATE_STATUS_REQUEST) && \
+                    defined(WOLFSSL_TLS13) && !defined(NO_TLS)
+                    int caAwaitsStaple = 0;
+                #endif
 
                     /* select last certificate */
                     args->certIdx = args->count - 1;
@@ -20760,6 +20801,9 @@ int ProcessPeerCerts(WOLFSSL* ssl, byte* input, word32* inOutIdx,
                                     args->dCert, ssl->heap, args->certIdx);
                         #ifdef HAVE_CRL
                             ocspStapleDeferred = 1;
+                        #endif
+                        #ifdef WOLFSSL_TLS13
+                            caAwaitsStaple = 1;
                         #endif
                         }
                         else
@@ -20991,7 +21035,8 @@ int ProcessPeerCerts(WOLFSSL* ssl, byte* input, word32* inOutIdx,
                     if (ret == 0 && preCbRet != 0)
                         caIsTemp = 1;
                     if (ret == 0 && args->dCert->ca != NULL &&
-                            ProcessPeerCertIsWaivedCA(ssl, args->dCert->ca))
+                            ProcessPeerCertListedCAType(ssl, args->dCert->ca) ==
+                                WOLFSSL_TEMP_CA)
                         caIsTemp = 1;
                     if (CrlErrWaived(ssl, ret))
                         ret = ssl->error = 0;
@@ -21054,8 +21099,23 @@ int ProcessPeerCerts(WOLFSSL* ssl, byte* input, word32* inOutIdx,
                         }
                     #endif /* SESSION_CERTS && WOLFSSL_ALT_CERT_CHAINS */
                         if (caIsTemp && !alreadySigner) {
-                            ret = ProcessPeerCertAddWaivedCA(ssl, cert);
+                            ret = ProcessPeerCertAddWaivedCA(ssl, cert,
+                                WOLFSSL_TEMP_CA);
                         }
+                    #if defined(HAVE_OCSP) && \
+                        defined(HAVE_CERTIFICATE_STATUS_REQUEST) && \
+                        defined(WOLFSSL_TLS13) && !defined(NO_TLS)
+                        else if (caAwaitsStaple && !alreadySigner) {
+                            /* Its staple is read with the leaf's, so keep it
+                             * out of the shared cert manager until then. */
+                            ret = ProcessPeerCertAddWaivedCA(ssl, cert,
+                                WOLFSSL_CHAIN_CA);
+                            if (ret == 0) {
+                                ssl->stapledCAs[args->certIdx / 8] |=
+                                    (byte)(1 << (args->certIdx % 8));
+                            }
+                        }
+                    #endif
                         else if (!caIsTemp && !alreadySigner) {
                             DerBuffer* add = NULL;
                             ret = AllocDer(&add, cert->length, CA_TYPE, ssl->heap);
@@ -21818,6 +21878,16 @@ int ProcessPeerCerts(WOLFSSL* ssl, byte* input, word32* inOutIdx,
 
         case TLS_ASYNC_END:
         {
+        #if defined(HAVE_OCSP) && defined(HAVE_CERTIFICATE_STATUS_REQUEST) && \
+            defined(WOLFSSL_TLS13) && !defined(NO_TLS)
+            if (ret == 0 && args->staplesChecked) {
+                ret = ProcessPeerCertKeepStapledCAs(ssl, args);
+                if (ret != 0) {
+                    WOLFSSL_ERROR_VERBOSE(ret);
+                    DoCertFatalAlert(ssl, ret);
+                }
+            }
+        #endif
             /* Set final index */
             *inOutIdx = args->idx;
 

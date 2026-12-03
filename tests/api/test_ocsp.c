@@ -7974,3 +7974,186 @@ int test_ocsp_check_validity(void)
     return TEST_SKIPPED;
 }
 #endif
+
+#if defined(HAVE_OCSP) && defined(HAVE_CERTIFICATE_STATUS_REQUEST) && \
+    defined(WOLFSSL_TLS13) && defined(HAVE_SSL_MEMIO_TESTS_DEPENDENCIES) && \
+    defined(HAVE_OCSP_RESPONDER) && defined(WOLFSSL_ASN_TEMPLATE) && \
+    !defined(NO_FILESYSTEM) && !defined(NO_RSA) && !defined(NO_SHA) && \
+    !defined(NO_SHA256)
+static byte* test_ocsp_stapled_ca_resp;
+static word32 test_ocsp_stapled_ca_resp_sz;
+static int test_ocsp_stapled_ca_cached;
+
+static void test_ocsp_stapled_ca_cache_cb(unsigned char* der, int sz,
+    int type)
+{
+    (void)der;
+    (void)sz;
+    if (type == WOLFSSL_CHAIN_CA)
+        test_ocsp_stapled_ca_cached++;
+}
+
+/* Signs a revoked response for intermediate1 with the root's key. */
+static int test_ocsp_stapled_ca_make_revoked(void)
+{
+    EXPECT_DECLS;
+    WOLFSSL_CERT_MANAGER* cm = NULL;
+    byte* cert = NULL;
+    byte* issuer = NULL;
+    byte* key = NULL;
+    size_t certSz = 0;
+    size_t issuerSz = 0;
+    size_t keySz = 0;
+    DecodedCert dCert;
+    DecodedCert dIssuer;
+    OcspRequest* req = NULL;
+    OcspResponder* responder = NULL;
+    byte reqBuf[1024];
+    int reqSz = 0;
+    char subject[WC_ASN_NAME_MAX];
+    word32 subjectSz = sizeof(subject);
+    byte serial[EXTERNAL_SERIAL_SIZE];
+    word32 serialSz = sizeof(serial);
+
+    XMEMSET(&dCert, 0, sizeof(dCert));
+    XMEMSET(&dIssuer, 0, sizeof(dIssuer));
+    ExpectNotNull(cm = wolfSSL_CertManagerNew());
+    ExpectIntEQ(wolfSSL_CertManagerLoadCA(cm, "./certs/ocsp/root-ca-cert.pem",
+        NULL), WOLFSSL_SUCCESS);
+    ExpectIntEQ(load_file("./certs/ocsp/intermediate1-ca-cert.der", &cert,
+        &certSz), 0);
+    ExpectIntEQ(load_file("./certs/ocsp/root-ca-cert.der", &issuer,
+        &issuerSz), 0);
+    ExpectIntEQ(load_file("./certs/ocsp/root-ca-key.der", &key, &keySz), 0);
+    wc_InitDecodedCert(&dCert, cert, (word32)certSz, NULL);
+    wc_InitDecodedCert(&dIssuer, issuer, (word32)issuerSz, NULL);
+    ExpectIntEQ(wc_ParseCert(&dIssuer, CERT_TYPE, 0, NULL), 0);
+    ExpectIntEQ(wc_ParseCert(&dCert, CERT_TYPE, 0, cm), 0);
+
+    ExpectNotNull(req = wc_OcspRequest_new(NULL));
+    ExpectIntEQ(wc_InitOcspRequest(req, &dCert, 0, NULL), 0);
+    ExpectIntGT(reqSz = wc_EncodeOcspRequest(req, reqBuf, sizeof(reqBuf)), 0);
+
+    ExpectNotNull(responder = wc_OcspResponder_new(NULL, 0));
+    ExpectIntEQ(wc_OcspResponder_AddSigner(responder, issuer, (word32)issuerSz,
+        key, (word32)keySz, NULL, 0), 0);
+    ExpectIntEQ(wc_GetDecodedCertSubject(&dIssuer, subject, &subjectSz), 0);
+    ExpectIntEQ(wc_GetDecodedCertSerial(&dCert, serial, &serialSz), 0);
+    ExpectIntEQ(wc_OcspResponder_SetCertStatus(responder, subject, subjectSz,
+        serial, serialSz, CERT_REVOKED, wc_Time(NULL) - 60,
+        WC_CRL_REASON_KEY_COMPROMISE, 0), 0);
+    ExpectIntEQ(wc_OcspResponder_WriteResponse(responder, reqBuf,
+        (word32)reqSz, NULL, &test_ocsp_stapled_ca_resp_sz), 0);
+    ExpectNotNull(test_ocsp_stapled_ca_resp = (byte*)XMALLOC(
+        test_ocsp_stapled_ca_resp_sz, NULL, DYNAMIC_TYPE_TMP_BUFFER));
+    ExpectIntEQ(wc_OcspResponder_WriteResponse(responder, reqBuf,
+        (word32)reqSz, test_ocsp_stapled_ca_resp,
+        &test_ocsp_stapled_ca_resp_sz), 0);
+
+    wc_OcspResponder_free(responder);
+    wc_OcspRequest_free(req);
+    wc_FreeDecodedCert(&dCert);
+    wc_FreeDecodedCert(&dIssuer);
+    XFREE(cert, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    XFREE(issuer, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    XFREE(key, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    wolfSSL_CertManagerFree(cm);
+
+    return EXPECT_RESULT();
+}
+
+static int test_ocsp_stapled_ca_status_cb(WOLFSSL* ssl, void* arg)
+{
+    (void)arg;
+    if (test_ocsp_set_staple(ssl, resp_server1_cert,
+            (int)sizeof(resp_server1_cert), 0) != WOLFSSL_OCSP_STATUS_CB_OK)
+        return WOLFSSL_OCSP_STATUS_CB_ALERT_FATAL;
+    if (test_ocsp_stapled_ca_resp != NULL) {
+        return test_ocsp_set_staple(ssl, test_ocsp_stapled_ca_resp,
+            (int)test_ocsp_stapled_ca_resp_sz, 1);
+    }
+    return test_ocsp_set_staple(ssl, resp_intermediate1_cert,
+        (int)sizeof(resp_intermediate1_cert), 1);
+}
+
+static int test_ocsp_stapled_ca_ctx_ready(WOLFSSL_CTX* ctx)
+{
+    EXPECT_DECLS;
+
+    wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, NULL);
+    ExpectIntEQ(wolfSSL_CTX_EnableOCSP(ctx, WOLFSSL_OCSP_CHECKALL |
+            WOLFSSL_OCSP_NO_NONCE), WOLFSSL_SUCCESS);
+    ExpectIntEQ(wolfSSL_CTX_EnableOCSPStapling(ctx), WOLFSSL_SUCCESS);
+    wolfSSL_CTX_SetCACb(ctx, test_ocsp_stapled_ca_cache_cb);
+
+    return EXPECT_RESULT();
+}
+
+static int test_ocsp_stapled_ca_ssl_ready(WOLFSSL* ssl)
+{
+    EXPECT_DECLS;
+
+    ExpectIntEQ(wolfSSL_UseOCSPStapling(ssl, WOLFSSL_CSR_OCSP, 0),
+        WOLFSSL_SUCCESS);
+
+    return EXPECT_RESULT();
+}
+
+/* A chain CA whose stapled status is revoked must not stay trusted after the
+ * handshake is refused; one stapled as good is kept. */
+int test_ocsp_stapled_ca_revoked_not_kept(void)
+{
+    EXPECT_DECLS;
+    struct test_ssl_memio_ctx test_ctx;
+    WOLFSSL_CERT_MANAGER* cm = NULL;
+    int revoked;
+
+    for (revoked = 0; revoked <= 1; revoked++) {
+        if (revoked) {
+            ExpectIntEQ(test_ocsp_stapled_ca_make_revoked(), TEST_SUCCESS);
+        }
+        XMEMSET(&test_ctx, 0, sizeof(test_ctx));
+        test_ocsp_stapled_ca_cached = 0;
+        test_ctx.c_cb.method = wolfTLSv1_3_client_method;
+        test_ctx.s_cb.method = wolfTLSv1_3_server_method;
+        test_ctx.s_cb.certPemFile = "./certs/ocsp/server1-chain-noroot.pem";
+        test_ctx.s_cb.keyPemFile = "./certs/ocsp/server1-key.pem";
+        test_ocsp_srv_status_cb = test_ocsp_stapled_ca_status_cb;
+        test_ctx.s_cb.ctx_ready = test_ocsp_srv_ctx_ready;
+        test_ctx.c_cb.caPemFile = "./certs/ocsp/root-ca-cert.pem";
+        test_ctx.c_cb.ctx_ready = test_ocsp_stapled_ca_ctx_ready;
+        test_ctx.c_cb.ssl_ready = test_ocsp_stapled_ca_ssl_ready;
+        ExpectIntEQ(test_ssl_memio_setup(&test_ctx), TEST_SUCCESS);
+        if (revoked) {
+            ExpectIntNE(test_ssl_memio_do_handshake(&test_ctx, 10, NULL),
+                TEST_SUCCESS);
+            ExpectIntEQ(wolfSSL_get_error(test_ctx.c_ssl, 0),
+                WC_NO_ERR_TRACE(OCSP_CERT_REVOKED));
+        }
+        else {
+            ExpectIntEQ(test_ssl_memio_do_handshake(&test_ctx, 10, NULL),
+                TEST_SUCCESS);
+        }
+
+        ExpectNotNull(cm = wolfSSL_CTX_GetCertManager(test_ctx.c_ctx));
+        ExpectIntEQ(wolfSSL_CertManagerDisableOCSP(cm), WOLFSSL_SUCCESS);
+        ExpectIntEQ(wolfSSL_CertManagerVerify(cm,
+            "./certs/ocsp/server1-cert.pem", WOLFSSL_FILETYPE_PEM),
+            revoked ? WC_NO_ERR_TRACE(ASN_NO_SIGNER_E) : WOLFSSL_SUCCESS);
+        /* A kept chain CA is reported as any other chain CA is. */
+        ExpectIntEQ(test_ocsp_stapled_ca_cached, revoked ? 0 : 1);
+        test_ssl_memio_cleanup(&test_ctx);
+
+        XFREE(test_ocsp_stapled_ca_resp, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+        test_ocsp_stapled_ca_resp = NULL;
+    }
+
+    test_ocsp_srv_status_cb = NULL;
+    return EXPECT_RESULT();
+}
+#else
+int test_ocsp_stapled_ca_revoked_not_kept(void)
+{
+    return TEST_SKIPPED;
+}
+#endif
