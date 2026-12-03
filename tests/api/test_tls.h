@@ -63,6 +63,7 @@ int test_tls_no_acceptable_version_alert(void);
 int test_tls_lesser_version_alerts(void);
 int test_tls_version_mask_alert_record(void);
 int test_tls_version_error_alert_mapping(void);
+int test_tls12_async_write_during_pending_read(void);
 int test_tls12_etm_failed_resumption(void);
 int test_tls12_resume_ticket_wrong_suite(void);
 int test_tls12_clear_resets_options(void);
@@ -187,6 +188,7 @@ int test_tls_unset_fd_no_stdin_io(void);
         TEST_DECL_GROUP("tls", test_tls_lesser_version_alerts),                \
         TEST_DECL_GROUP("tls", test_tls_version_mask_alert_record),            \
         TEST_DECL_GROUP("tls", test_tls_version_error_alert_mapping),          \
+        TEST_DECL_GROUP("tls", test_tls12_async_write_during_pending_read),    \
         TEST_DECL_GROUP("tls", test_tls12_etm_failed_resumption),              \
         TEST_DECL_GROUP("tls", test_tls12_resume_ticket_wrong_suite),          \
         TEST_DECL_GROUP("tls", test_tls12_clear_resets_options),               \
