@@ -8508,6 +8508,9 @@ WOLFSSL_LOCAL void FreeKey(WOLFSSL* ssl, int type, void** pKey);
     WOLFSSL_LOCAL int wolfSSL_AsyncInit(WOLFSSL* ssl, WC_ASYNC_DEV* asyncDev, word32 flags);
     WOLFSSL_LOCAL int wolfSSL_AsyncPop(WOLFSSL* ssl, byte* state);
     WOLFSSL_LOCAL int wolfSSL_AsyncPush(WOLFSSL* ssl, WC_ASYNC_DEV* asyncDev);
+    WOLFSSL_LOCAL int wolfssl_local_AsyncDetach(WOLFSSL* ssl);
+    WOLFSSL_LOCAL int wolfssl_local_AsyncMoveCtx(WOLFSSL* ssl,
+        WOLFSSL_CTX* ctx);
 #endif
 
 #if defined(OPENSSL_ALL) && defined(WOLFSSL_CERT_GEN) && \

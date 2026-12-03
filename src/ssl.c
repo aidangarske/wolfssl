@@ -6491,6 +6491,13 @@ size_t wolfSSL_get_client_random(const WOLFSSL* ssl, unsigned char* out,
             return WOLFSSL_FAILURE;
         }
 
+    #ifdef WOLFSSL_ASYNC_CRYPT
+        /* An abandoned handshake can leave a queued event behind; a reused
+         * object must start fresh. */
+        if (wolfssl_local_AsyncDetach(ssl) != 0)
+            return WOLFSSL_FAILURE;
+    #endif
+
         /* A client keeps the session it may resume. A server's is per
          * connection: take a new one when the application holds a reference,
          * else reset ours, as wolfSSL_get_session() hands out a pointer
@@ -6658,17 +6665,6 @@ size_t wolfSSL_get_client_random(const WOLFSSL* ssl, unsigned char* out,
         #endif
         #ifdef WOLFSSL_ASYNC_CRYPT
         ssl->options.buildArgs13Set = 0;
-        /* An abandoned handshake can leave a queued key-schedule event
-         * behind; a reused object must start fresh. */
-        if (ssl->asyncDev == &ssl->kdfAsyncDev) {
-            if (ssl->kdfAsyncDev.event.state == WOLF_EVENT_STATE_PENDING &&
-                    ssl->ctx != NULL) {
-                (void)wolfEventQueue_Remove(&ssl->ctx->event_queue,
-                                            &ssl->kdfAsyncDev.event);
-            }
-            XMEMSET(&ssl->kdfAsyncDev.event, 0, sizeof(WOLF_EVENT));
-            ssl->asyncDev = NULL;
-        }
         #endif
     #endif
     #ifdef HAVE_SESSION_TICKET
@@ -9856,6 +9852,13 @@ WOLFSSL_CTX* wolfSSL_set_SSL_CTX(WOLFSSL* ssl, WOLFSSL_CTX* ctx)
     (void)ret;
 #endif
 
+#ifdef WOLFSSL_ASYNC_CRYPT
+    /* A pending event is on the queue of the ctx being released. */
+    if (wolfssl_local_AsyncMoveCtx(ssl, ctx) != 0) {
+        wolfSSL_CTX_free(ctx);
+        return NULL;
+    }
+#endif
     if (ssl->ctx != NULL)
         wolfSSL_CTX_free(ssl->ctx);
     ssl->ctx = ctx;
