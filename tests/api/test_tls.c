@@ -4414,6 +4414,84 @@ int test_tls_version_error_alert_mapping(void)
     return EXPECT_RESULT();
 }
 
+/* A record decrypt and a record build share the one pending async slot, so a
+ * write while a read is pending must not take the read's event as its own. */
+int test_tls12_async_write_during_pending_read(void)
+{
+    EXPECT_DECLS;
+#if defined(HAVE_MANUAL_MEMIO_TESTS_DEPENDENCIES) && \
+    defined(WOLFSSL_ASYNC_CRYPT) && defined(WOLFSSL_ASYNC_CRYPT_SW) && \
+    defined(WC_ASYNC_ENABLE_AES) && !defined(WOLFSSL_NO_TLS12) && \
+    defined(BUILD_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256) && \
+    !defined(WC_ECC_NONBLOCK) && !defined(WOLFSSL_SP_NONBLOCK)
+    WOLFSSL_CTX *ctx_c = NULL, *ctx_s = NULL;
+    WOLFSSL *ssl_c = NULL, *ssl_s = NULL;
+    struct test_memio_ctx test_ctx;
+    int devId = INVALID_DEVID;
+    WC_ASYNC_DEV* pending = NULL;
+    byte data[1500];
+    byte msg[1500];
+    word32 seed = 0x12345678;
+    int ret;
+    int i;
+
+    /* Incompressible, so a compressing build still offloads the decrypt. */
+    for (i = 0; i < (int)sizeof(data); i++) {
+        seed = seed * 1103515245U + 12345U;
+        data[i] = (byte)(seed >> 16);
+    }
+    ExpectIntEQ(wolfAsync_DevOpen(&devId), 0);
+    XMEMSET(&test_ctx, 0, sizeof(test_ctx));
+    ExpectIntEQ(test_memio_setup(&test_ctx, &ctx_c, &ctx_s, &ssl_c, &ssl_s,
+            wolfTLSv1_2_client_method, wolfTLSv1_2_server_method), 0);
+    ExpectIntEQ(wolfSSL_set_cipher_list(ssl_c, "ECDHE-RSA-AES128-GCM-SHA256"),
+        WOLFSSL_SUCCESS);
+    ExpectIntEQ(wolfSSL_SetDevId(ssl_s, devId), WOLFSSL_SUCCESS);
+#ifdef HAVE_LIBZ
+    /* A refused record must not move the compression state either. */
+    ExpectIntEQ(wolfSSL_set_compression(ssl_c), WOLFSSL_SUCCESS);
+    ExpectIntEQ(wolfSSL_set_compression(ssl_s), WOLFSSL_SUCCESS);
+#endif
+    ExpectIntEQ(test_memio_do_handshake(ssl_c, ssl_s, 20, NULL), 0);
+
+    ExpectIntEQ(wolfSSL_write(ssl_c, data, 256), 256);
+    ExpectIntEQ(wolfSSL_read(ssl_s, msg, (int)sizeof(msg)), -1);
+    ExpectIntEQ(wolfSSL_get_error(ssl_s, -1), WC_NO_ERR_TRACE(WC_PENDING_E));
+    if (ssl_s != NULL)
+        ExpectNotNull(pending = ssl_s->asyncDev);
+    /* The decrypt completes, but only the read takes its result. */
+    ExpectIntEQ(wolfSSL_AsyncPoll(ssl_s, WOLF_POLL_FLAG_CHECK_HW), 1);
+
+    /* Longer than any record the server built before. */
+    ExpectIntEQ(wolfSSL_write(ssl_s, data, (int)sizeof(data)), -1);
+    ExpectIntEQ(wolfSSL_get_error(ssl_s, -1), WC_NO_ERR_TRACE(WC_PENDING_E));
+    if (ssl_s != NULL)
+        ExpectPtrEq(ssl_s->asyncDev, pending);
+    ExpectIntEQ(test_ctx.c_len, 0);
+
+    /* The read still finishes, and the write then goes through. */
+    ExpectIntEQ(wolfSSL_read(ssl_s, msg, (int)sizeof(msg)), 256);
+    ExpectBufEQ(msg, data, 256);
+    ret = wolfSSL_write(ssl_s, data, (int)sizeof(data));
+    for (i = 0; i < 10 && ret == -1 &&
+            wolfSSL_get_error(ssl_s, -1) == WC_NO_ERR_TRACE(WC_PENDING_E);
+            i++) {
+        ExpectIntGE(wolfSSL_AsyncPoll(ssl_s, WOLF_POLL_FLAG_CHECK_HW), 0);
+        ret = wolfSSL_write(ssl_s, data, (int)sizeof(data));
+    }
+    ExpectIntEQ(ret, (int)sizeof(data));
+    ExpectIntEQ(wolfSSL_read(ssl_c, msg, (int)sizeof(msg)), (int)sizeof(msg));
+    ExpectBufEQ(msg, data, sizeof(data));
+
+    wolfSSL_free(ssl_c);
+    wolfSSL_free(ssl_s);
+    wolfSSL_CTX_free(ctx_c);
+    wolfSSL_CTX_free(ctx_s);
+    wolfAsync_DevClose(&devId);
+#endif
+    return EXPECT_RESULT();
+}
+
 /* Test that set_curves_list correctly resolves ECC curve names that fall
  * through the kNistCurves table and reach the wc_ecc_get_curve_idx_from_name
  * fallback path.  The kNistCurves lookup uses a case-sensitive XSTRNCMP, so

@@ -29688,6 +29688,16 @@ int BuildMessage(WOLFSSL* ssl, byte* output, int outSz, const byte* input,
         }
         args = &ssl->async->buildArgs;
 
+    #ifndef WOLFSSL_NO_ASYNC_CIPHER_COMPLETION
+        /* The pending event can be another operation's, such as a record
+         * decrypt; only a suspended build of ours resumes from it. */
+        if (ssl->asyncDev != NULL && !ssl->options.buildArgsSet) {
+            WOLFSSL_MSG("Another asynchronous operation is pending");
+            WOLFSSL_ERROR_VERBOSE(ASYNC_OP_E);
+            return ASYNC_OP_E;
+        }
+    #endif
+
         ret = wolfSSL_AsyncPop(ssl, &ssl->options.buildMsgState);
         if (ret != WC_NO_ERR_TRACE(WC_NO_PENDING_E)) {
             /* Check for error */
@@ -32496,6 +32506,17 @@ int SendData(WOLFSSL* ssl, const void* data, size_t sz)
 #endif /* WOLFSSL_DTLS13 */
 
         if (sent == (word32)sz) break;
+
+#if defined(WOLFSSL_ASYNC_CRYPT) && !defined(WOLFSSL_NO_ASYNC_CIPHER_COMPLETION)
+        /* Another operation, such as a read, holds the pending event and is
+         * resumed by calling it again. Refuse before any record state moves. */
+        if (!ssl->options.tls1_3 && ssl->asyncDev != NULL &&
+                !ssl->options.buildArgsSet) {
+            WOLFSSL_MSG("Another asynchronous operation is pending");
+            ssl->error = WC_PENDING_E;
+            return WOLFSSL_FATAL_ERROR;
+        }
+#endif
 
         buffSz = (int)((word32)sz - sent);
         if (buffSz <= 0) {
