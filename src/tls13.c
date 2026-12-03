@@ -8358,10 +8358,16 @@ int DoTls13ClientHello(WOLFSSL* ssl, const byte* input, word32* inOutIdx,
     }
 
 #ifdef WOLFSSL_DTLS13
-    if (ssl->options.dtls &&
-        args->pv.major == DTLS_MAJOR && args->pv.minor > DTLSv1_2_MINOR) {
-        wantDowngrade = 1;
-        ssl->version.minor = args->pv.minor;
+    if (ssl->options.dtls) {
+        /* RFC 9147 Section 5.3: legacy_version is DTLS 1.2 or older. */
+        if (args->pv.major != DTLS_MAJOR || args->pv.minor < DTLSv1_2_MINOR) {
+            WOLFSSL_MSG("Legacy version field is not DTLS 1.2 or older");
+            ERROR_OUT(VERSION_ERROR, exit_dch);
+        }
+        if (args->pv.minor > DTLSv1_2_MINOR) {
+            wantDowngrade = 1;
+            ssl->version.minor = args->pv.minor;
+        }
     }
 #endif /* WOLFSSL_DTLS13 */
 
