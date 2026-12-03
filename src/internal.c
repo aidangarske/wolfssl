@@ -45139,6 +45139,10 @@ static int AddPSKtoPreMasterSecret(WOLFSSL* ssl)
             if (ret == 0 && ssl->options.resuming)
                 ScrPeerCertFromSession(ssl);
         #endif
+        #if defined(OPENSSL_EXTRA) || defined(OPENSSL_EXTRA_X509_SMALL)
+            if (ret == 0 && ssl->options.resuming)
+                ssl->peerVerifyRet = (unsigned long)session->peerVerifyRet;
+        #endif
         }
 
 
@@ -46830,6 +46834,10 @@ static int AddPSKtoPreMasterSecret(WOLFSSL* ssl)
 
         it->peerAuthOk = (byte)SSL_PEER_CERT_VERIFIED(ssl);
         it->isPSK = (byte)ssl->options.usingPSK_cipher;
+    #if defined(OPENSSL_EXTRA) || defined(OPENSSL_EXTRA_X509_SMALL)
+        it->hasVerifyRet = 1;
+        it->peerVerifyRet = (byte)ssl->peerVerifyRet;
+    #endif
     #ifdef HAVE_SECURE_RENEGOTIATION
         ScrPeerCertToSession(ssl, &it->scrPeerCertState, it->scrPeerCertHash);
     #endif
@@ -47105,6 +47113,15 @@ static int AddPSKtoPreMasterSecret(WOLFSSL* ssl)
         byte lesserVersion;
         byte belowMinDowngrade;
 
+    #if defined(OPENSSL_EXTRA) || defined(OPENSSL_EXTRA_X509_SMALL)
+        /* An older ticket's fields from peerVerifyRet on sit one byte early,
+         * which a CBC ticket's padded length does not show. */
+        if (!it->hasVerifyRet) {
+            WOLFSSL_MSG("Ticket has an older layout");
+            return VERSION_ERROR;
+        }
+    #endif
+
         if (ssl->options.dtls) {
             greaterVersion = ssl->version.minor > it->pv.minor;
             lesserVersion  = ssl->version.minor < it->pv.minor;
@@ -47356,6 +47373,9 @@ static int AddPSKtoPreMasterSecret(WOLFSSL* ssl)
         /* After the DupSession above, which would otherwise overwrite it. */
         ssl->session->peerAuthOk = it->peerAuthOk;
         ssl->session->isPSK = it->isPSK;
+#if defined(OPENSSL_EXTRA) || defined(OPENSSL_EXTRA_X509_SMALL)
+        ssl->session->peerVerifyRet = it->peerVerifyRet;
+#endif
 #ifdef HAVE_SECURE_RENEGOTIATION
         ssl->session->scrPeerCertState = it->scrPeerCertState;
         XMEMCPY(ssl->session->scrPeerCertHash, it->scrPeerCertHash,
@@ -47452,6 +47472,10 @@ static int AddPSKtoPreMasterSecret(WOLFSSL* ssl)
         it->haveEMS = (byte)sess->haveEMS;
         it->peerAuthOk = sess->peerAuthOk;
         it->isPSK = sess->isPSK;
+#if defined(OPENSSL_EXTRA) || defined(OPENSSL_EXTRA_X509_SMALL)
+        it->hasVerifyRet = 1;
+        it->peerVerifyRet = sess->peerVerifyRet;
+#endif
 #ifdef HAVE_SECURE_RENEGOTIATION
         it->scrPeerCertState = sess->scrPeerCertState;
         XMEMCPY(it->scrPeerCertHash, sess->scrPeerCertHash, KEYID_SIZE);
