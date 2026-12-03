@@ -102,6 +102,7 @@ int test_tls12_session_id_sni_mismatch_peer_cert(void);
 int test_tls12_declined_resumption_fresh_session(void);
 int test_tls12_declined_ticket_auth_not_reminted(void);
 int test_tls_resumed_verify_result(void);
+int test_tls_unrequested_client_cert(void);
 int test_tls13_session_resumption_sni_mismatch(void);
 int test_tls_cb_ctx_cert_load(void);
 int test_tls_ssl_ctx_certs_check(void);
@@ -228,6 +229,7 @@ int test_tls_unset_fd_no_stdin_io(void);
         TEST_DECL_GROUP("tls", test_tls12_declined_resumption_fresh_session),  \
         TEST_DECL_GROUP("tls", test_tls12_declined_ticket_auth_not_reminted),  \
         TEST_DECL_GROUP("tls", test_tls_resumed_verify_result),                \
+        TEST_DECL_GROUP("tls", test_tls_unrequested_client_cert),              \
         TEST_DECL_GROUP("tls", test_tls13_session_resumption_sni_mismatch),    \
         TEST_DECL_GROUP("tls", test_tls_cb_ctx_cert_load),                     \
         TEST_DECL_GROUP("tls", test_tls_ssl_ctx_certs_check),                  \
