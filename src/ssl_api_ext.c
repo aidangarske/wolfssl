@@ -1077,6 +1077,7 @@ static int wolfssl_rehandshake_prepare(WOLFSSL* ssl)
         ssl->options.processReply  = 0;
 
         XMEMSET(&ssl->msgsReceived, 0, sizeof(ssl->msgsReceived));
+        wolfssl_local_ResetCacheMessages(ssl);
 
         ssl->secure_renegotiation->cache_status = SCR_CACHE_NEEDED;
 

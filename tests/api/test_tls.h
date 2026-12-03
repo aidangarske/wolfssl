@@ -135,6 +135,7 @@ int test_internal_SetSSL_CTX_DecisionCoverage(void);
 int test_internal_CheckVersion_DecisionCoverage(void);
 int test_record_size_preserves_build_msg_state(void);
 int test_record_size_cache_invalidated_on_renegotiation(void);
+int test_tls12_reneg_after_resume_eddsa_client_auth(void);
 int test_wolfSSL_get_shared_ciphers(void);
 int test_tls12_aesgcm_record_nonce_unique(void);
 int test_tls_param_flags_crl_check(void);
@@ -247,6 +248,8 @@ int test_tls_unset_fd_no_stdin_io(void);
             test_record_size_preserves_build_msg_state),                       \
         TEST_DECL_GROUP("tls",                                                 \
             test_record_size_cache_invalidated_on_renegotiation),              \
+        TEST_DECL_GROUP("tls",                                                 \
+            test_tls12_reneg_after_resume_eddsa_client_auth),                  \
         TEST_DECL_GROUP("tls", test_wolfSSL_get_shared_ciphers),               \
         TEST_DECL_GROUP("tls", test_tls12_aesgcm_record_nonce_unique),         \
         TEST_DECL_GROUP("tls", test_tls_param_flags_crl_check),                \
