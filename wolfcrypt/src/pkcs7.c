@@ -12980,18 +12980,16 @@ int wc_PKCS7_EncodeEnvelopedData(wc_PKCS7* pkcs7, byte* output, word32 outputSz)
 #ifndef NO_RSA
 #if !defined(NO_HMAC) && !defined(NO_SHA256)
 /* Bleichenbacher padding-oracle mitigation for PKCS#7/CMS KTRI: produce a
- * WC_SHA256_DIGEST_SIZE-byte pseudo-random CEK derived from a fresh
- * random seed and the encrypted-key ciphertext. The output is random per
- * call (driven by the RNG seed); deriving via HMAC of the ciphertext
- * simply gives the same value within one call regardless of where it is
- * referenced. Called unconditionally so the work is in the timing path
- * regardless of RSA padding validity. */
+ * WC_SHA256_DIGEST_SIZE-byte pseudo-random CEK. Called unconditionally so the
+ * work is in the timing path regardless of RSA padding validity. */
 static int wc_PKCS7_KtriFakeCEK(wc_PKCS7* pkcs7, const byte* encryptedKey,
                                 word32 encryptedKeySz, byte* out)
 {
-    int ret;
+    static const byte label[] = "wolfSSL PKCS7 KTRI fallback CEK";
+    int ret = 0;
     byte seed[WC_SHA256_DIGEST_SIZE];
-    WC_RNG* rng = NULL;
+    const byte* hmacKey = seed;
+    word32 hmacKeySz = (word32)sizeof(seed);
     int ownRng = 0;
     WC_DECLARE_VAR(localRng, WC_RNG, 1, pkcs7->heap);
     WC_DECLARE_VAR(hmac, Hmac, 1, pkcs7->heap);
@@ -13003,59 +13001,55 @@ static int wc_PKCS7_KtriFakeCEK(wc_PKCS7* pkcs7, const byte* encryptedKey,
     WC_ALLOC_VAR_EX(hmac, Hmac, 1, pkcs7->heap, DYNAMIC_TYPE_HMAC,
                     return MEMORY_E);
 
-    /* Prefer a caller-provided RNG to avoid paying a DRBG init/reseed cost
-     * on every decrypt (and to keep the timing envelope flatter on FIPS /
-     * HW-RNG builds). Fall back to a one-shot RNG when pkcs7->rng is not
-     * set. */
-    if (pkcs7->rng != NULL) {
-        rng = pkcs7->rng;
-    }
-    else {
-        WC_ALLOC_VAR_EX(localRng, WC_RNG, 1, pkcs7->heap, DYNAMIC_TYPE_RNG,
-                        WC_FREE_VAR_EX(hmac, pkcs7->heap, DYNAMIC_TYPE_HMAC);
-                        return MEMORY_E);
-        ret = wc_InitRng_ex(localRng, pkcs7->heap, pkcs7->devId);
-        if (ret != 0) {
-            WC_FREE_VAR_EX(localRng, pkcs7->heap, DYNAMIC_TYPE_RNG);
-            WC_FREE_VAR_EX(hmac, pkcs7->heap, DYNAMIC_TYPE_HMAC);
-            return ret;
-        }
-        rng = localRng;
-        ownRng = 1;
-    }
-
-    ret = wc_RNG_GenerateBlock(rng, seed, (word32)sizeof(seed));
+    XMEMSET(seed, 0, sizeof(seed));
 #ifdef WOLFSSL_CHECK_MEM_ZERO
-    /* seed will be used as an HMAC key to derive the fallback CEK. Register
-     * it immediately after generation; both exits below ForceZero+Check it. */
     wc_MemZero_Add("wc_PKCS7_KtriFakeCEK seed", seed, sizeof(seed));
 #endif
 
-    if (ownRng) {
-        wc_FreeRng(localRng);
+    if (pkcs7->privateKey != NULL && pkcs7->privateKeySz > 0) {
+        /* A key that is the same on every call means the same encrypted key
+         * always gives the same CEK, as it does when the padding is valid. */
+        hmacKey = pkcs7->privateKey;
+        hmacKeySz = pkcs7->privateKeySz;
+    }
+    else if (pkcs7->rng != NULL) {
+        /* The private key is in a device: no stable secret to derive from. */
+        ret = wc_RNG_GenerateBlock(pkcs7->rng, seed, (word32)sizeof(seed));
+    }
+    else {
+        WC_ALLOC_VAR_EX(localRng, WC_RNG, 1, pkcs7->heap, DYNAMIC_TYPE_RNG,
+                        ret = MEMORY_E);
+        if (ret == 0) {
+            ret = wc_InitRng_ex(localRng, pkcs7->heap, pkcs7->devId);
+            if (ret == 0) {
+                ownRng = 1;
+                ret = wc_RNG_GenerateBlock(localRng, seed,
+                                           (word32)sizeof(seed));
+            }
+        }
+        if (ownRng) {
+            wc_FreeRng(localRng);
+        }
         WC_FREE_VAR_EX(localRng, pkcs7->heap, DYNAMIC_TYPE_RNG);
     }
 
-    if (ret != 0) {
-        ForceZero(seed, sizeof(seed));
-#ifdef WOLFSSL_CHECK_MEM_ZERO
-        wc_MemZero_Check(seed, sizeof(seed));
-#endif
-        WC_FREE_VAR_EX(hmac, pkcs7->heap, DYNAMIC_TYPE_HMAC);
-        return ret;
+    if (ret == 0) {
+        ret = wc_HmacInit(hmac, pkcs7->heap, pkcs7->devId);
+        if (ret == 0) {
+            ret = wc_HmacSetKey(hmac, WC_SHA256, hmacKey, hmacKeySz);
+            if (ret == 0) {
+                ret = wc_HmacUpdate(hmac, label, (word32)sizeof(label));
+            }
+            if (ret == 0) {
+                ret = wc_HmacUpdate(hmac, encryptedKey, encryptedKeySz);
+            }
+            if (ret == 0) {
+                ret = wc_HmacFinal(hmac, out);
+            }
+            wc_HmacFree(hmac);
+        }
     }
 
-    ret = wc_HmacInit(hmac, pkcs7->heap, pkcs7->devId);
-    if (ret == 0) {
-        ret = wc_HmacSetKey(hmac, WC_SHA256, seed, (word32)sizeof(seed));
-        if (ret == 0) {
-            ret = wc_HmacUpdate(hmac, encryptedKey, encryptedKeySz);
-        }
-        if (ret == 0) {
-            ret = wc_HmacFinal(hmac, out);
-        }
-        wc_HmacFree(hmac);
-    }
     ForceZero(seed, sizeof(seed));
 #ifdef WOLFSSL_CHECK_MEM_ZERO
     wc_MemZero_Check(seed, sizeof(seed));
