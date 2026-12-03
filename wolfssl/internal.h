@@ -3067,6 +3067,7 @@ typedef struct ProcPeerCertArgs {
 #endif
 #ifdef HAVE_CERTIFICATE_STATUS_REQUEST
     word16 csrAcked:1; /* survives the staple checks clearing status_request */
+    word16 staplesChecked:1; /* chain staples verified, its CAs can be kept */
 #endif
 #ifdef KEEP_PEER_CERT
     word16 peerCertSet:1; /* leaf already kept in ssl->peerCert, or only its
@@ -7474,6 +7475,11 @@ struct WOLFSSL {
         /* Staples and fallback lookups that passed, indexed like the staple
          * list, so a retry after a later one blocked does not repeat them. */
         byte csrLookupDone[1 + MAX_CHAIN_DEPTH];
+    #endif
+    #if defined(HAVE_OCSP) && defined(HAVE_CERTIFICATE_STATUS_REQUEST) && \
+        defined(WOLFSSL_TLS13) && !defined(NO_TLS)
+        /* Chain CAs, by index, to add once their staples check out. */
+        byte stapledCAs[(MAX_CHAIN_DEPTH + 7) / 8];
     #endif
     #if defined(HAVE_SECURE_RENEGOTIATION) \
         || defined(HAVE_SERVER_RENEGOTIATION_INFO)
