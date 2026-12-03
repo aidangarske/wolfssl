@@ -21164,6 +21164,78 @@ static int CnMayBeHostName(const char* cn, int cnLen)
     return 1;
 }
 
+/* Check every emailAddress attribute of the subject name against the
+ * rfc822Name subtrees: cert->subjectEmail only keeps the last one parsed.
+ * Returns 1 when all of them are allowed, 0 otherwise. */
+static int ConfirmSubjectEmails(Signer* signer, DecodedCert* cert)
+{
+    /* 1.2.840.113549.1.9.1 */
+    static const byte emailAddrOid[] = {
+        0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x01
+    };
+    const byte* input = cert->subjectRaw;
+    word32 maxIdx = (word32)cert->subjectRawLen;
+    word32 idx = 0;
+    word32 rdnEnd;
+    word32 atvEnd;
+    DNS_entry email;
+    int len = 0;
+    int ret = 1;
+    byte tag = 0;
+
+    XMEMSET(&email, 0, sizeof(DNS_entry));
+    email.type = ASN_RFC822_TYPE;
+
+    while ((ret == 1) && (idx < maxIdx)) {
+        if (GetSet(input, &idx, &len, maxIdx) < 0) {
+            ret = 0;
+            break;
+        }
+        rdnEnd = idx + (word32)len;
+        while ((ret == 1) && (idx < rdnEnd)) {
+            if (GetSequence(input, &idx, &len, rdnEnd) < 0) {
+                ret = 0;
+                break;
+            }
+            atvEnd = idx + (word32)len;
+            if (GetASNObjectId(input, &idx, &len, atvEnd) < 0) {
+                ret = 0;
+                break;
+            }
+            if ((len == (int)sizeof(emailAddrOid)) &&
+                    (XMEMCMP(input + idx, emailAddrOid, (size_t)len) == 0)) {
+                idx += (word32)len;
+                if ((GetASNTag(input, &idx, &tag, atvEnd) < 0) ||
+                        (GetLength(input, &idx, &len, atvEnd) < 0)) {
+                    ret = 0;
+                    break;
+                }
+                email.name = (const char*)input + idx;
+                email.len = len;
+                /* Match the value SetSubject() stores for a BIT STRING. */
+                if ((tag == ASN_BIT_STRING) && (email.len > 0)) {
+                    email.name++;
+                    email.len--;
+                }
+                if (IsInExcludedList(&email, signer->excludedNames,
+                        ASN_RFC822_TYPE) != 0) {
+                    WOLFSSL_MSG("Subject email excluded or not comparable");
+                    ret = 0;
+                }
+                else if (PermittedListOk(&email, signer->permittedNames,
+                        ASN_RFC822_TYPE) != 1) {
+                    WOLFSSL_MSG("Subject email not permitted or not "
+                                "comparable");
+                    ret = 0;
+                }
+            }
+            idx = atvEnd;
+        }
+    }
+
+    return ret;
+}
+
 static int ConfirmNameConstraints(Signer* signer, DecodedCert* cert)
 {
     const byte nameTypes[] = {ASN_RFC822_TYPE, ASN_DNS_TYPE, ASN_DIR_TYPE,
@@ -21220,21 +21292,19 @@ static int ConfirmNameConstraints(Signer* signer, DecodedCert* cert)
                 name = cert->altNames;
                 break;
             case ASN_RFC822_TYPE:
-                /* Shouldn't it validate E= in subject as well? */
                 name = cert->altEmailNames;
 
-                /* Add subject email for checking. */
-                if (cert->subjectEmail != NULL) {
-                    /* RFC 5280 section 4.2.1.10
-                     * "When constraints are imposed on the rfc822Name name
-                     * form, but the certificate does not include a subject
-                     * alternative name, the rfc822Name constraint MUST be
-                     * applied to the attribute of type emailAddress in the
-                     * subject distinguished name" */
-                    subjectDnsName.next = NULL;
-                    subjectDnsName.type = ASN_RFC822_TYPE;
-                    subjectDnsName.len  = cert->subjectEmailLen;
-                    subjectDnsName.name = cert->subjectEmail;
+                /* RFC 5280 section 4.2.1.10
+                 * "When constraints are imposed on the rfc822Name name
+                 * form, but the certificate does not include a subject
+                 * alternative name, the rfc822Name constraint MUST be
+                 * applied to the attribute of type emailAddress in the
+                 * subject distinguished name"
+                 * As before and as OpenSSL does, they are checked even with
+                 * a subjectAltName. */
+                if ((cert->subjectRaw != NULL) &&
+                        !ConfirmSubjectEmails(signer, cert)) {
+                    return 0;
                 }
                 break;
             case ASN_DIR_TYPE:
