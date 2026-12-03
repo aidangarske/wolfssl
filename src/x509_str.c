@@ -675,7 +675,8 @@ static int X509StoreCallVerifyCb(WOLFSSL_X509_STORE_CTX* ctx,
  * A caller must stop chain building when it is set: a veto must not be turned
  * into a retry with another issuer, and must not be cleared by the
  * partial-chain fallback in wolfSSL_X509_verify_cert(). */
-static int X509StoreVerifyCert(WOLFSSL_X509_STORE_CTX* ctx, int* cbRejected,
+static int X509StoreVerifyCert(WOLFSSL_X509_STORE_CTX* ctx,
+        WOLFSSL_X509* target, int* cbRejected,
         WOLFSSL_X509_STORE_CTX_verify_cb verifyCb)
 {
     int ret = WC_NO_ERR_TRACE(WOLFSSL_FAILURE);
@@ -690,7 +691,8 @@ static int X509StoreVerifyCert(WOLFSSL_X509_STORE_CTX* ctx, int* cbRejected,
         ret = CM_VerifyBuffer_ex(ctx->store->cm,
                     ctx->current_cert->derCert->buffer, ctx->extraCa,
                     ctx->current_cert->derCert->length,
-                    WOLFSSL_FILETYPE_ASN1, 0, &crlRet);
+                    WOLFSSL_FILETYPE_ASN1, 0, &crlRet,
+                    (ctx->peerCertDepth > 0) || (ctx->current_cert != target));
         datesChecked = (ret == WOLFSSL_SUCCESS) ||
             (ret == WC_NO_ERR_TRACE(ASN_BEFORE_DATE_E)) ||
             (ret == WC_NO_ERR_TRACE(ASN_AFTER_DATE_E));
@@ -1251,7 +1253,7 @@ int wolfSSL_X509_verify_cert(WOLFSSL_X509_STORE_CTX* ctx)
                     &depth, origDepth);
                 continue;
             }
-            ret = X509StoreVerifyCert(ctx, &cbRejected, verifyCb);
+            ret = X509StoreVerifyCert(ctx, orig, &cbRejected, verifyCb);
             if (cbRejected) {
                 /* The application vetoed this certificate.  Stop instead of
                  * looking for another issuer: the decision is the
@@ -1319,7 +1321,7 @@ int wolfSSL_X509_verify_cert(WOLFSSL_X509_STORE_CTX* ctx)
                 ret = WOLFSSL_FAILURE;
                 goto exit;
             }
-            ret = X509StoreVerifyCert(ctx, &cbRejected, verifyCb);
+            ret = X509StoreVerifyCert(ctx, orig, &cbRejected, verifyCb);
             if (cbRejected) {
                 /* An application veto is final.  The partial-chain fallback
                  * below must not accept the chain here and clear ctx->error:
@@ -1399,7 +1401,7 @@ int wolfSSL_X509_verify_cert(WOLFSSL_X509_STORE_CTX* ctx)
                     ret = WOLFSSL_FATAL_ERROR;
                     goto exit;
                 }
-                ret = X509StoreVerifyCert(ctx, &cbRejected, verifyCb);
+                ret = X509StoreVerifyCert(ctx, orig, &cbRejected, verifyCb);
                 if (cbRejected) {
                     ret = WOLFSSL_FAILURE;
                     goto exit;
