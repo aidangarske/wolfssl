@@ -973,17 +973,18 @@ static int wolfssl_shutdown_recv_close_notify(WOLFSSL* ssl)
 {
     int ret;
 
-    /* If there is still buffered application data waiting to be read, do not
-     * process incoming records here. clearOutputBuffer.buffer points into
-     * inputBuffer, and ProcessReply() may call GrowInputBuffer(), which frees
-     * and reallocates inputBuffer. Require the pending data to be drained
-     * first. */
+    /* clearOutputBuffer points into inputBuffer, which ProcessReply() may
+     * reallocate, so the data has to be read first. NOT_DONE would leave a
+     * caller that loops on it spinning, as nothing here reads the data. */
     if (ssl->buffers.clearOutputBuffer.length > 0) {
         WOLFSSL_MSG("Pending application data, read it before shutdown");
-        ret = WOLFSSL_SHUTDOWN_NOT_DONE;
+        ssl->error = APP_DATA_READY;
+        WOLFSSL_ERROR(ssl->error);
+        ret = WOLFSSL_FATAL_ERROR;
     }
     else {
-        if (ssl->error == WC_NO_ERR_TRACE(SSL_SHUTDOWN_ALREADY_DONE_E))
+        if ((ssl->error == WC_NO_ERR_TRACE(SSL_SHUTDOWN_ALREADY_DONE_E)) ||
+                (ssl->error == WC_NO_ERR_TRACE(APP_DATA_READY)))
             ssl->error = WOLFSSL_ERROR_NONE;
         ret = ProcessReply(ssl);
         if ((ret == WC_NO_ERR_TRACE(ZERO_RETURN)) ||
