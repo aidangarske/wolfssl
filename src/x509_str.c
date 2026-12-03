@@ -1071,6 +1071,109 @@ static int X509StoreCheckPathLen(WOLFSSL_X509_STORE_CTX* ctx,
     return WOLFSSL_SUCCESS;
 }
 
+#ifndef IGNORE_NAME_CONSTRAINTS
+/* Report an error from rechecking the name constraints of cert, at depth.
+ * Returns WOLFSSL_SUCCESS when the verify callback overrides it. */
+static int X509StoreNameConstraintError(WOLFSSL_X509_STORE_CTX* ctx,
+        WOLFSSL_X509_STORE_CTX_verify_cb verifyCb, WOLFSSL_X509* cert, int err,
+        int depth)
+{
+    WOLFSSL_X509* cur = ctx->current_cert;
+
+    SetupStoreCtxError_ex(ctx, err, depth);
+    ctx->current_cert = cert;
+    if (verifyCb == NULL || X509StoreCallVerifyCb(ctx, verifyCb, 0) != 1)
+        return WOLFSSL_FAILURE;
+    ctx->current_cert = cur;
+    return WOLFSSL_SUCCESS;
+}
+
+/* Parses cert as type, with its signature and dates already checked by the
+ * path build, and with the cert manager's unknown extension callbacks. */
+static int X509StoreParseChainCert(const WOLFSSL_X509* cert, int type,
+        DecodedCert* dCert, WOLFSSL_CERT_MANAGER* cm, void* heap)
+{
+    int err;
+
+    InitDecodedCert(dCert, cert->derCert->buffer, cert->derCert->length, heap);
+    err = ParseCertRelative(dCert, type, NO_VERIFY, cm, NULL);
+    if (err == WC_NO_ERR_TRACE(ASN_BEFORE_DATE_E) ||
+            err == WC_NO_ERR_TRACE(ASN_AFTER_DATE_E)) {
+        err = 0;
+    }
+
+    return err;
+}
+
+/* The path build applied each CA's name constraints to the cert it issued
+ * only. Apply them from the built path to every cert further down, which no
+ * cert manager walk limits in depth. */
+static int X509StoreCheckNameConstraints(WOLFSSL_X509_STORE_CTX* ctx,
+        WOLFSSL_X509_STORE_CTX_verify_cb verifyCb)
+{
+    int ret = WOLFSSL_SUCCESS;
+    int num;
+    int i;
+    int j;
+    int err;
+    WOLFSSL_X509* ca;
+    WOLFSSL_X509* cert;
+    WC_DECLARE_VAR(caCert, DecodedCert, 1, 0);
+    WC_DECLARE_VAR(dCert, DecodedCert, 1, 0);
+
+    if (ctx == NULL || ctx->chain == NULL || ctx->store == NULL)
+        return WOLFSSL_SUCCESS;
+    num = wolfSSL_sk_X509_num(ctx->chain);
+    if (num < 3)
+        return WOLFSSL_SUCCESS;
+
+    WC_ALLOC_VAR_EX(caCert, DecodedCert, 1, ctx->heap, DYNAMIC_TYPE_DCERT,
+        ret = WOLFSSL_FAILURE);
+    WC_ALLOC_VAR_EX(dCert, DecodedCert, 1, ctx->heap, DYNAMIC_TYPE_DCERT,
+        ret = WOLFSSL_FAILURE);
+
+    for (j = 2; ret == WOLFSSL_SUCCESS && j < num; j++) {
+        ca = wolfSSL_sk_X509_value(ctx->chain, j);
+        if (ca == NULL) {
+            ret = WOLFSSL_FAILURE;
+            break;
+        }
+        /* Only a signer restored from a cert cache is kept without its DER,
+         * and it keeps no name constraints either. */
+        if (ca->derCert == NULL)
+            continue;
+        err = X509StoreParseChainCert(ca, CA_TYPE, caCert, ctx->store->cm,
+            ctx->heap);
+        if (err != 0)
+            ret = X509StoreNameConstraintError(ctx, verifyCb, ca, err, j);
+        for (i = 0; err == 0 && ret == WOLFSSL_SUCCESS &&
+                caCert->extNameConstraintSet && i < j - 1; i++) {
+            cert = wolfSSL_sk_X509_value(ctx->chain, i);
+            if (cert == NULL || cert->derCert == NULL) {
+                ret = WOLFSSL_FAILURE;
+                break;
+            }
+            err = X509StoreParseChainCert(cert, CERT_TYPE, dCert,
+                ctx->store->cm, ctx->heap);
+            /* RFC 5280 6.1.3 (b): a self-issued CA is held to them only as
+             * the target. */
+            if (err == 0 && (i == 0 || !dCert->selfIssued))
+                err = wc_local_ConfirmNameConstraints(caCert, dCert);
+            FreeDecodedCert(dCert);
+            if (err != 0) {
+                ret = X509StoreNameConstraintError(ctx, verifyCb, cert, err, i);
+                err = 0;
+            }
+        }
+        FreeDecodedCert(caCert);
+    }
+
+    WC_FREE_VAR_EX(dCert, ctx->heap, DYNAMIC_TYPE_DCERT);
+    WC_FREE_VAR_EX(caCert, ctx->heap, DYNAMIC_TYPE_DCERT);
+    return ret;
+}
+#endif /* !IGNORE_NAME_CONSTRAINTS */
+
 /* Returns 1 if X509_V_FLAG_PARTIAL_CHAIN is set on ctx or on its store,
  * otherwise 0.  ctx and ctx->store must be non-NULL. */
 static int X509StoreCertPartialChainEnabled(WOLFSSL_X509_STORE_CTX* ctx)
@@ -1429,6 +1532,11 @@ int wolfSSL_X509_verify_cert(WOLFSSL_X509_STORE_CTX* ctx)
     if (ret == WOLFSSL_SUCCESS) {
         ret = X509StoreCheckPathLen(ctx, verifyCb);
     }
+#ifndef IGNORE_NAME_CONSTRAINTS
+    if (ret == WOLFSSL_SUCCESS) {
+        ret = X509StoreCheckNameConstraints(ctx, verifyCb);
+    }
+#endif
 
     /* Enforce hostname / IP verification from X509_VERIFY_PARAM if set.
      * Always check against the leaf (end-entity) certificate, captured in
