@@ -3029,6 +3029,11 @@ WOLFSSL_LOCAL void SslWaivedCAsSplit(Signer* tail);
 WOLFSSL_LOCAL void SslWaivedCAsFree(WOLFSSL* ssl);
 
 #if !defined(NO_WOLFSSL_CLIENT) || !defined(WOLFSSL_NO_CLIENT_AUTH)
+#ifdef HAVE_CRL
+/* 160 bits of a CA's id, so that ProcPeerCertArgs fits the async args with
+ * any key id hash. */
+#define PEER_CA_ID_SZ ((SIGNER_DIGEST_SIZE < 20) ? SIGNER_DIGEST_SIZE : 20)
+#endif
 typedef struct ProcPeerCertArgs {
     buffer*      certs;
 #ifdef WOLFSSL_TLS13
@@ -3056,6 +3061,10 @@ typedef struct ProcPeerCertArgs {
 #ifdef OPENSSL_EXTRA
     byte   issuerReported; /* certIdx + 1 of cert whose issuer was reported */
 #endif
+#ifdef HAVE_CRL
+    byte   prevCAId[PEER_CA_ID_SZ]; /* name and key of the last chain cert
+                                     * checked */
+#endif
     word16 fatal:1;
     word16 verifyErr:1;
     word16 dCertInit:1;
@@ -3077,6 +3086,9 @@ typedef struct ProcPeerCertArgs {
 #endif
 #ifdef OPENSSL_ALL
     word16 peerCertVerified:1; /* cert verify callback accepted peer cert */
+#endif
+#ifdef HAVE_CRL
+    word16 chainUnlinked:1; /* a chain cert was not issued by the one above */
 #endif
 } ProcPeerCertArgs;
 WOLFSSL_LOCAL int DoVerifyCallback(WOLFSSL_CERT_MANAGER* cm, WOLFSSL* ssl,
