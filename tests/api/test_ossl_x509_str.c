@@ -6509,3 +6509,538 @@ int test_wolfSSL_CTX_set_cert_store(void)
     return EXPECT_RESULT();
 }
 
+#if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM) && !defined(NO_CERTS) && \
+    defined(HAVE_ECC) && !defined(IGNORE_NAME_CONSTRAINTS) && \
+    !defined(NO_SHA256) && defined(WOLFSSL_ALT_NAMES) && \
+    (!defined(NO_ECC256) || defined(HAVE_ALL_CURVES)) && \
+    !defined(NO_ECC_SECP) && ECC_MIN_KEY_SZ <= 256 && \
+    defined(HAVE_ECC_VERIFY) && defined(HAVE_ECC_KEY_IMPORT)
+static X509* nc_ancestor_reported;
+static int nc_ancestor_depth;
+static int nc_ancestor_override;
+
+/* Records the cert and depth of the error, and overrides it when asked. */
+static int nc_ancestor_verify_cb(int ok, X509_STORE_CTX* ctx)
+{
+    if (!ok) {
+        nc_ancestor_reported = X509_STORE_CTX_get_current_cert(ctx);
+        nc_ancestor_depth = X509_STORE_CTX_get_error_depth(ctx);
+        ok = nc_ancestor_override;
+    }
+    return ok;
+}
+#endif
+
+/* A CA's name constraints bind every certificate below it, so a leaf issued
+ * by an unconstrained sub-CA of a constrained CA must still satisfy them. */
+int test_wolfSSL_X509_verify_cert_ancestor_name_constraints(void)
+{
+    EXPECT_DECLS;
+#if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM) && !defined(NO_CERTS) && \
+    defined(HAVE_ECC) && !defined(IGNORE_NAME_CONSTRAINTS) && \
+    !defined(NO_SHA256) && defined(WOLFSSL_ALT_NAMES) && \
+    (!defined(NO_ECC256) || defined(HAVE_ALL_CURVES)) && \
+    !defined(NO_ECC_SECP) && ECC_MIN_KEY_SZ <= 256 && \
+    defined(HAVE_ECC_VERIFY) && defined(HAVE_ECC_KEY_IMPORT)
+    /* The valid leaf is inside the permitted space, the other is not. */
+    static const struct {
+        const char* file;
+        int ok;
+    } leaves[] = {
+        { "./certs/test/nc-ancestor/03-valid-leaf-cert.pem", 1 },
+        { "./certs/test/nc-ancestor/03-leaf-chain.pem", 0 },
+    };
+    X509_STORE* store = NULL;
+    X509_STORE_CTX* storeCtx = NULL;
+    X509* root = NULL;
+    X509* ncCa = NULL;
+    X509* subCa = NULL;
+    X509* leaf = NULL;
+    STACK_OF(X509)* untrusted = NULL;
+    int i;
+
+    ExpectNotNull(store = X509_STORE_new());
+    ExpectNotNull(root = wolfSSL_X509_load_certificate_file(
+        "./certs/test/nc-ancestor/00-root-cert.pem", SSL_FILETYPE_PEM));
+    ExpectIntEQ(X509_STORE_add_cert(store, root), SSL_SUCCESS);
+    ExpectNotNull(ncCa = wolfSSL_X509_load_certificate_file(
+        "./certs/test/nc-ancestor/01-uri-permit-ca-cert.pem",
+        SSL_FILETYPE_PEM));
+    ExpectNotNull(subCa = wolfSSL_X509_load_certificate_file(
+        "./certs/test/nc-ancestor/02-benign-sub-ca-cert.pem",
+        SSL_FILETYPE_PEM));
+    ExpectNotNull(untrusted = sk_X509_new_null());
+    ExpectIntGT(sk_X509_push(untrusted, subCa), 0);
+    ExpectIntGT(sk_X509_push(untrusted, ncCa), 0);
+
+    for (i = 0; i < (int)XELEM_CNT(leaves) && EXPECT_SUCCESS(); i++) {
+        ExpectNotNull(leaf = wolfSSL_X509_load_certificate_file(leaves[i].file,
+            SSL_FILETYPE_PEM));
+        ExpectNotNull(storeCtx = X509_STORE_CTX_new());
+        ExpectIntEQ(X509_STORE_CTX_init(storeCtx, store, leaf, untrusted),
+            SSL_SUCCESS);
+        if (leaves[i].ok) {
+            ExpectIntEQ(X509_verify_cert(storeCtx), 1);
+        }
+        else {
+            ExpectIntNE(X509_verify_cert(storeCtx), 1);
+            ExpectIntEQ(X509_STORE_CTX_get_error(storeCtx),
+                WC_NO_ERR_TRACE(ASN_NAME_INVALID_E));
+        }
+        X509_STORE_CTX_free(storeCtx);
+        storeCtx = NULL;
+        X509_free(leaf);
+        leaf = NULL;
+    }
+
+    /* A callback sees the leaf as the cert at fault, and can override. */
+    for (i = 0; i <= 1 && EXPECT_SUCCESS(); i++) {
+        nc_ancestor_reported = NULL;
+        nc_ancestor_depth = -1;
+        nc_ancestor_override = i;
+        ExpectNotNull(leaf = wolfSSL_X509_load_certificate_file(
+            leaves[1].file, SSL_FILETYPE_PEM));
+        ExpectNotNull(storeCtx = X509_STORE_CTX_new());
+        ExpectIntEQ(X509_STORE_CTX_init(storeCtx, store, leaf, untrusted),
+            SSL_SUCCESS);
+        X509_STORE_CTX_set_verify_cb(storeCtx, nc_ancestor_verify_cb);
+        if (i == 1) {
+            ExpectIntEQ(X509_verify_cert(storeCtx), 1);
+        }
+        else {
+            ExpectIntNE(X509_verify_cert(storeCtx), 1);
+            ExpectIntEQ(X509_STORE_CTX_get_error(storeCtx),
+                WC_NO_ERR_TRACE(ASN_NAME_INVALID_E));
+        }
+        ExpectIntEQ(nc_ancestor_depth, 0);
+        ExpectPtrEq(nc_ancestor_reported, leaf);
+        X509_STORE_CTX_free(storeCtx);
+        storeCtx = NULL;
+        X509_free(leaf);
+        leaf = NULL;
+    }
+
+    sk_X509_free(untrusted);
+    X509_free(subCa);
+    X509_free(ncCa);
+    X509_free(root);
+    X509_STORE_free(store);
+#endif
+    return EXPECT_RESULT();
+}
+
+#if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM) && !defined(NO_CERTS) && \
+    defined(HAVE_ECC) && !defined(IGNORE_NAME_CONSTRAINTS) && \
+    !defined(NO_SHA256) && defined(WOLFSSL_ALT_NAMES) && \
+    (!defined(NO_ECC256) || defined(HAVE_ALL_CURVES)) && \
+    !defined(NO_ECC_SECP) && ECC_MIN_KEY_SZ <= 256 && \
+    defined(HAVE_ECC_VERIFY) && defined(HAVE_ECC_KEY_IMPORT) && \
+    defined(HAVE_ECC_SIGN) && defined(HAVE_ECC_KEY_EXPORT) && \
+    defined(WOLFSSL_CERT_GEN) && defined(WOLFSSL_CERT_EXT) && \
+    defined(WOLFSSL_PEM_TO_DER) && !defined(WC_NO_RNG)
+#define NC_DEEP_DER_MAX 2048
+
+/* Makes a cert for key, issued by the subject of issuer and signed by signer,
+ * with the alt names of san when it is not NULL and key ids filled with skid
+ * and akid when not 0. */
+static int nc_deep_make_cert(const char* name, int isCA, const byte* issuer,
+    int issuerSz, const byte* san, int sanSz, byte skid, byte akid,
+    ecc_key* key, ecc_key* signer, WC_RNG* rng, byte* der, int* derSz)
+{
+    EXPECT_DECLS;
+    Cert cert;
+
+    ExpectIntEQ(wc_InitCert(&cert), 0);
+    cert.sigType = CTC_SHA256wECDSA;
+    cert.isCA = isCA;
+    cert.selfSigned = 0;
+    XSTRNCPY(cert.subject.commonName, name, CTC_NAME_SIZE - 1);
+    ExpectIntEQ(wc_SetIssuerRaw(&cert, issuer, issuerSz), 0);
+#ifdef WOLFSSL_CERT_GEN_CACHE
+    /* Drops the decode of issuer before another cert is set. */
+    wc_SetCert_Free(&cert);
+#endif
+    if (san != NULL)
+        ExpectIntEQ(wc_SetAltNamesBuffer(&cert, san, sanSz), 0);
+    if (skid != 0) {
+        XMEMSET(cert.skid, skid, KEYID_SIZE);
+        cert.skidSz = KEYID_SIZE;
+    }
+    if (akid != 0) {
+        XMEMSET(cert.akid, akid, KEYID_SIZE);
+        cert.akidSz = KEYID_SIZE;
+    }
+    ExpectIntGT(wc_MakeCert(&cert, der, NC_DEEP_DER_MAX, NULL, key, rng), 0);
+    ExpectIntGT(*derSz = wc_SignCert(cert.bodySz, cert.sigType, der,
+        NC_DEEP_DER_MAX, NULL, signer, rng), 0);
+#ifdef WOLFSSL_CERT_GEN_CACHE
+    wc_SetCert_Free(&cert);
+#endif
+
+    return EXPECT_RESULT();
+}
+#endif
+
+/* A CA's name constraints hold however far below it a cert is, past the depth
+ * the cert manager walks, and a path that meets them verifies. */
+int test_wolfSSL_X509_verify_cert_deep_name_constraints(void)
+{
+    EXPECT_DECLS;
+#if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM) && !defined(NO_CERTS) && \
+    defined(HAVE_ECC) && !defined(IGNORE_NAME_CONSTRAINTS) && \
+    !defined(NO_SHA256) && defined(WOLFSSL_ALT_NAMES) && \
+    (!defined(NO_ECC256) || defined(HAVE_ALL_CURVES)) && \
+    !defined(NO_ECC_SECP) && ECC_MIN_KEY_SZ <= 256 && \
+    defined(HAVE_ECC_VERIFY) && defined(HAVE_ECC_KEY_IMPORT) && \
+    defined(HAVE_ECC_SIGN) && defined(HAVE_ECC_KEY_EXPORT) && \
+    defined(WOLFSSL_CERT_GEN) && defined(WOLFSSL_CERT_EXT) && \
+    defined(WOLFSSL_PEM_TO_DER) && !defined(WC_NO_RNG)
+    /* The leaves take their alt names from these: inside the permitted space,
+     * then outside it. */
+    const char* sanFiles[] = {
+        "./certs/test/nc-ancestor/03-valid-leaf-cert.pem",
+        "./certs/test/nc-ancestor/03-leaf-chain.pem",
+    };
+    X509_STORE* store = NULL;
+    X509_STORE_CTX* storeCtx = NULL;
+    X509* root = NULL;
+    X509* x509 = NULL;
+    X509* leaf = NULL;
+    STACK_OF(X509)* untrusted = NULL;
+    ecc_key keys[2];
+    int keyInit[2] = { 0, 0 };
+    WC_RNG rng;
+    int rngInit = 0;
+    byte* der[2] = { NULL, NULL };
+    int derSz[2] = { 0, 0 };
+    byte* leafDer = NULL;
+    int leafSz = 0;
+    const byte* src = NULL;
+    int srcSz = 0;
+    byte* pem = NULL;
+    size_t pemSz = 0;
+    word32 idx = 0;
+    char name[CTC_NAME_SIZE];
+    int prev = 0;
+    int cur = 1;
+    int i;
+
+    XMEMSET(keys, 0, sizeof(keys));
+    XMEMSET(&rng, 0, sizeof(rng));
+    ExpectIntEQ(wc_InitRng(&rng), 0);
+    if (EXPECT_SUCCESS())
+        rngInit = 1;
+    for (i = 0; i < 2; i++) {
+        ExpectNotNull(der[i] = (byte*)XMALLOC(NC_DEEP_DER_MAX, NULL,
+            DYNAMIC_TYPE_TMP_BUFFER));
+    }
+    ExpectNotNull(leafDer = (byte*)XMALLOC(NC_DEEP_DER_MAX, NULL,
+        DYNAMIC_TYPE_TMP_BUFFER));
+
+    ExpectNotNull(store = X509_STORE_new());
+    ExpectNotNull(root = wolfSSL_X509_load_certificate_file(
+        "./certs/test/nc-ancestor/00-root-cert.pem", SSL_FILETYPE_PEM));
+    ExpectIntEQ(X509_STORE_add_cert(store, root), SSL_SUCCESS);
+    ExpectNotNull(untrusted = sk_X509_new_null());
+
+    /* The constrained CA, under the root, signs the first of the others. */
+    ExpectNotNull(x509 = wolfSSL_X509_load_certificate_file(
+        "./certs/test/nc-ancestor/01-uri-permit-ca-cert.pem",
+        SSL_FILETYPE_PEM));
+    ExpectNotNull(src = wolfSSL_X509_get_der(x509, &srcSz));
+    ExpectIntLE(srcSz, NC_DEEP_DER_MAX);
+    if (EXPECT_SUCCESS()) {
+        XMEMCPY(der[prev], src, (size_t)srcSz);
+        derSz[prev] = srcSz;
+    }
+    ExpectIntGT(sk_X509_push(untrusted, x509), 0);
+    if (EXPECT_FAIL())
+        X509_free(x509);
+    x509 = NULL;
+    ExpectIntEQ(load_file("./certs/test/nc-ancestor/01-uri-permit-ca-key.pem",
+        &pem, &pemSz), 0);
+    ExpectIntGT(srcSz = wc_KeyPemToDer(pem, (int)pemSz, leafDer,
+        NC_DEEP_DER_MAX, NULL), 0);
+    ExpectIntEQ(wc_ecc_init(&keys[prev]), 0);
+    if (EXPECT_SUCCESS())
+        keyInit[prev] = 1;
+    ExpectIntEQ(wc_EccPrivateKeyDecode(leafDer, &idx, &keys[prev],
+        (word32)srcSz), 0);
+    XFREE(pem, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+
+    /* More CAs below it than the cert manager walk follows. */
+    for (i = 0; i <= WOLFSSL_MAX_CHAIN_DEPTH && EXPECT_SUCCESS(); i++) {
+        cur = 1 - prev;
+        ExpectIntEQ(wc_ecc_init(&keys[cur]), 0);
+        if (EXPECT_SUCCESS())
+            keyInit[cur] = 1;
+        ExpectIntEQ(wc_ecc_make_key(&rng, 32, &keys[cur]), 0);
+        (void)XSNPRINTF(name, sizeof(name), "nc-deep-ca-%d", i);
+        ExpectIntEQ(nc_deep_make_cert(name, 1, der[prev], derSz[prev], NULL,
+            0, 0, 0, &keys[cur], &keys[prev], &rng, der[cur], &derSz[cur]),
+            TEST_SUCCESS);
+        ExpectNotNull(x509 = wolfSSL_X509_load_certificate_buffer(der[cur],
+            derSz[cur], WOLFSSL_FILETYPE_ASN1));
+        ExpectIntGT(sk_X509_push(untrusted, x509), 0);
+        if (EXPECT_FAIL())
+            X509_free(x509);
+        x509 = NULL;
+        wc_ecc_free(&keys[prev]);
+        keyInit[prev] = 0;
+        prev = cur;
+    }
+    cur = 1 - prev;
+    ExpectIntEQ(wc_ecc_init(&keys[cur]), 0);
+    if (EXPECT_SUCCESS())
+        keyInit[cur] = 1;
+    ExpectIntEQ(wc_ecc_make_key(&rng, 32, &keys[cur]), 0);
+
+    for (i = 0; i < (int)XELEM_CNT(sanFiles) && EXPECT_SUCCESS(); i++) {
+        ExpectNotNull(x509 = wolfSSL_X509_load_certificate_file(sanFiles[i],
+            SSL_FILETYPE_PEM));
+        ExpectNotNull(src = wolfSSL_X509_get_der(x509, &srcSz));
+        ExpectIntEQ(nc_deep_make_cert("nc-deep-leaf", 0, der[prev],
+            derSz[prev], src, srcSz, 0, 0, &keys[cur], &keys[prev], &rng,
+            leafDer, &leafSz), TEST_SUCCESS);
+        X509_free(x509);
+        x509 = NULL;
+        ExpectNotNull(leaf = wolfSSL_X509_load_certificate_buffer(leafDer,
+            leafSz, WOLFSSL_FILETYPE_ASN1));
+        ExpectNotNull(storeCtx = X509_STORE_CTX_new());
+        ExpectIntEQ(X509_STORE_CTX_init(storeCtx, store, leaf, untrusted),
+            SSL_SUCCESS);
+        if (i == 0) {
+            ExpectIntEQ(X509_verify_cert(storeCtx), 1);
+        }
+        else {
+            ExpectIntNE(X509_verify_cert(storeCtx), 1);
+            ExpectIntEQ(X509_STORE_CTX_get_error(storeCtx),
+                WC_NO_ERR_TRACE(ASN_NAME_INVALID_E));
+        }
+        X509_STORE_CTX_free(storeCtx);
+        storeCtx = NULL;
+        X509_free(leaf);
+        leaf = NULL;
+    }
+
+    sk_X509_pop_free(untrusted, X509_free);
+    X509_free(root);
+    X509_STORE_free(store);
+    for (i = 0; i < 2; i++) {
+        if (keyInit[i])
+            wc_ecc_free(&keys[i]);
+        XFREE(der[i], NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    }
+    XFREE(leafDer, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    if (rngInit)
+        wc_FreeRng(&rng);
+#endif
+    return EXPECT_RESULT();
+}
+
+/* A self-issued CA, such as a key rollover, is held to the name constraints
+ * above it only as the target, while a leaf below it still is. */
+int test_wolfSSL_X509_verify_cert_self_issued_name_constraints(void)
+{
+    EXPECT_DECLS;
+#if defined(OPENSSL_EXTRA) && !defined(NO_FILESYSTEM) && !defined(NO_CERTS) && \
+    defined(HAVE_ECC) && !defined(IGNORE_NAME_CONSTRAINTS) && \
+    !defined(NO_SHA256) && defined(WOLFSSL_ALT_NAMES) && \
+    (!defined(NO_ECC256) || defined(HAVE_ALL_CURVES)) && \
+    !defined(NO_ECC_SECP) && ECC_MIN_KEY_SZ <= 256 && \
+    defined(HAVE_ECC_VERIFY) && defined(HAVE_ECC_KEY_IMPORT) && \
+    defined(HAVE_ECC_SIGN) && defined(HAVE_ECC_KEY_EXPORT) && \
+    defined(WOLFSSL_CERT_GEN) && defined(WOLFSSL_CERT_EXT) && \
+    defined(WOLFSSL_PEM_TO_DER) && !defined(WC_NO_RNG)
+    /* Alt names inside the permitted space, then outside it. */
+    const char* sanFiles[] = {
+        "./certs/test/nc-ancestor/03-valid-leaf-cert.pem",
+        "./certs/test/nc-ancestor/03-leaf-chain.pem",
+    };
+    X509_STORE* store = NULL;
+    X509_STORE_CTX* storeCtx = NULL;
+    X509* root = NULL;
+    X509* ncCa = NULL;
+    X509* ca = NULL;
+    X509* rollover = NULL;
+    X509* x509 = NULL;
+    X509* leaf = NULL;
+    STACK_OF(X509)* untrusted = NULL;
+    STACK_OF(X509)* trusted = NULL;
+    /* The constrained CA, the CA below it, its rollover and the leaf. */
+    ecc_key keys[4];
+    int keyCnt = 0;
+    WC_RNG rng;
+    int rngInit = 0;
+    byte* der = NULL;
+    int derSz = 0;
+    byte* caDer = NULL;
+    int caDerSz = 0;
+    byte* leafDer = NULL;
+    int leafDerSz = 0;
+    const byte* src = NULL;
+    int srcSz = 0;
+    byte* pem = NULL;
+    size_t pemSz = 0;
+    word32 idx = 0;
+    int i;
+
+    XMEMSET(keys, 0, sizeof(keys));
+    XMEMSET(&rng, 0, sizeof(rng));
+    ExpectIntEQ(wc_InitRng(&rng), 0);
+    if (EXPECT_SUCCESS())
+        rngInit = 1;
+    for (i = 0; i < (int)XELEM_CNT(keys) && EXPECT_SUCCESS(); i++) {
+        ExpectIntEQ(wc_ecc_init(&keys[i]), 0);
+        if (EXPECT_SUCCESS())
+            keyCnt = i + 1;
+        if (i > 0)
+            ExpectIntEQ(wc_ecc_make_key(&rng, 32, &keys[i]), 0);
+    }
+    ExpectNotNull(der = (byte*)XMALLOC(NC_DEEP_DER_MAX, NULL,
+        DYNAMIC_TYPE_TMP_BUFFER));
+    ExpectNotNull(caDer = (byte*)XMALLOC(NC_DEEP_DER_MAX, NULL,
+        DYNAMIC_TYPE_TMP_BUFFER));
+    ExpectNotNull(leafDer = (byte*)XMALLOC(NC_DEEP_DER_MAX, NULL,
+        DYNAMIC_TYPE_TMP_BUFFER));
+
+    ExpectNotNull(root = wolfSSL_X509_load_certificate_file(
+        "./certs/test/nc-ancestor/00-root-cert.pem", SSL_FILETYPE_PEM));
+    ExpectNotNull(ncCa = wolfSSL_X509_load_certificate_file(
+        "./certs/test/nc-ancestor/01-uri-permit-ca-cert.pem",
+        SSL_FILETYPE_PEM));
+    ExpectIntEQ(load_file("./certs/test/nc-ancestor/01-uri-permit-ca-key.pem",
+        &pem, &pemSz), 0);
+    ExpectIntGT(derSz = wc_KeyPemToDer(pem, (int)pemSz, der, NC_DEEP_DER_MAX,
+        NULL), 0);
+    ExpectIntEQ(wc_EccPrivateKeyDecode(der, &idx, &keys[0], (word32)derSz),
+        0);
+    XFREE(pem, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+
+    /* A CA below the constrained one, and its rollover, which has a name
+     * outside the constraints. Key ids keep the rollover from naming itself
+     * as its issuer. */
+    ExpectNotNull(src = wolfSSL_X509_get_der(ncCa, &srcSz));
+    ExpectIntEQ(nc_deep_make_cert("nc-rollover-ca", 1, src, srcSz, NULL, 0,
+        0x11, 0, &keys[1], &keys[0], &rng, caDer, &caDerSz), TEST_SUCCESS);
+    ExpectNotNull(ca = wolfSSL_X509_load_certificate_buffer(caDer, caDerSz,
+        WOLFSSL_FILETYPE_ASN1));
+    ExpectNotNull(x509 = wolfSSL_X509_load_certificate_file(sanFiles[1],
+        SSL_FILETYPE_PEM));
+    ExpectNotNull(src = wolfSSL_X509_get_der(x509, &srcSz));
+    ExpectIntEQ(nc_deep_make_cert("nc-rollover-ca", 1, caDer, caDerSz, src,
+        srcSz, 0x22, 0x11, &keys[2], &keys[1], &rng, der, &derSz),
+        TEST_SUCCESS);
+    X509_free(x509);
+    x509 = NULL;
+    ExpectNotNull(rollover = wolfSSL_X509_load_certificate_buffer(der, derSz,
+        WOLFSSL_FILETYPE_ASN1));
+
+    /* A self-issued CA is passed over among the untrusted, so the rollover
+     * comes in with the trusted. */
+    ExpectNotNull(store = X509_STORE_new());
+    ExpectNotNull(untrusted = sk_X509_new_null());
+    ExpectIntGT(sk_X509_push(untrusted, ncCa), 0);
+    ExpectIntGT(sk_X509_push(untrusted, ca), 0);
+    ExpectNotNull(trusted = sk_X509_new_null());
+    ExpectIntGT(sk_X509_push(trusted, root), 0);
+    ExpectIntGT(sk_X509_push(trusted, rollover), 0);
+
+    for (i = 0; i < (int)XELEM_CNT(sanFiles) && EXPECT_SUCCESS(); i++) {
+        ExpectNotNull(x509 = wolfSSL_X509_load_certificate_file(sanFiles[i],
+            SSL_FILETYPE_PEM));
+        ExpectNotNull(src = wolfSSL_X509_get_der(x509, &srcSz));
+        ExpectIntEQ(nc_deep_make_cert("nc-rollover-leaf", 0, der, derSz, src,
+            srcSz, 0, 0x22, &keys[3], &keys[2], &rng, leafDer, &leafDerSz),
+            TEST_SUCCESS);
+        X509_free(x509);
+        x509 = NULL;
+        ExpectNotNull(leaf = wolfSSL_X509_load_certificate_buffer(leafDer,
+            leafDerSz, WOLFSSL_FILETYPE_ASN1));
+        ExpectNotNull(storeCtx = X509_STORE_CTX_new());
+        ExpectIntEQ(X509_STORE_CTX_init(storeCtx, store, leaf, untrusted),
+            SSL_SUCCESS);
+        X509_STORE_CTX_trusted_stack(storeCtx, trusted);
+        if (i == 0) {
+            ExpectIntEQ(X509_verify_cert(storeCtx), 1);
+            ExpectIntEQ(sk_X509_num(X509_STORE_CTX_get_chain(storeCtx)), 5);
+        }
+        else {
+            ExpectIntNE(X509_verify_cert(storeCtx), 1);
+            ExpectIntEQ(X509_STORE_CTX_get_error(storeCtx),
+                WC_NO_ERR_TRACE(ASN_NAME_INVALID_E));
+        }
+        X509_STORE_CTX_free(storeCtx);
+        storeCtx = NULL;
+        X509_free(leaf);
+        leaf = NULL;
+    }
+
+    sk_X509_free(trusted);
+    sk_X509_free(untrusted);
+    X509_STORE_free(store);
+    X509_free(rollover);
+    X509_free(ca);
+    X509_free(ncCa);
+    X509_free(root);
+    for (i = 0; i < keyCnt; i++)
+        wc_ecc_free(&keys[i]);
+    XFREE(leafDer, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    XFREE(caDer, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    XFREE(der, NULL, DYNAMIC_TYPE_TMP_BUFFER);
+    if (rngInit)
+        wc_FreeRng(&rng);
+#endif
+    return EXPECT_RESULT();
+}
+
+/* Rechecking name constraints down a path parses each cert with the cert
+ * manager's unknown extension callbacks, as the path build did. */
+int test_wolfSSL_X509_verify_cert_name_constraints_unknown_ext(void)
+{
+    EXPECT_DECLS;
+#if defined(HAVE_SSL_MEMIO_TESTS_DEPENDENCIES) && defined(OPENSSL_EXTRA) && \
+    !defined(NO_RSA) && !defined(NO_FILESYSTEM) && !defined(NO_TLS) && \
+    !defined(NO_WOLFSSL_CLIENT) && defined(WC_ASN_UNKNOWN_EXT_CB) && \
+    !defined(IGNORE_NAME_CONSTRAINTS)
+    const char* intFiles[] = {
+        "./certs/intermediate/ca-int2-cert.pem",
+        "./certs/intermediate/ca-int-cert.pem",
+    };
+    WOLFSSL_CTX* ctx = NULL;
+    X509_STORE_CTX* storeCtx = NULL;
+    X509* leaf = NULL;
+    X509* x509 = NULL;
+    STACK_OF(X509)* untrusted = NULL;
+    int i;
+
+    /* ca-cert.pem's name and key, with an unknown critical extension. */
+    ExpectNotNull(ctx = wolfSSL_CTX_new(wolfSSLv23_client_method()));
+    wolfSSL_CertManagerSetUnknownExtCallback(wolfSSL_CTX_GetCertManager(ctx),
+        test_accept_unknown_ext_cb);
+    ExpectIntEQ(wolfSSL_CTX_load_verify_locations(ctx,
+        "./certs/test/ca-cert-unknown-crit-ext.pem", NULL), WOLFSSL_SUCCESS);
+
+    ExpectNotNull(leaf = wolfSSL_X509_load_certificate_file(
+        "./certs/intermediate/server-int-cert.pem", WOLFSSL_FILETYPE_PEM));
+    ExpectNotNull(untrusted = sk_X509_new_null());
+    for (i = 0; i < (int)XELEM_CNT(intFiles); i++) {
+        ExpectNotNull(x509 = wolfSSL_X509_load_certificate_file(intFiles[i],
+            WOLFSSL_FILETYPE_PEM));
+        ExpectIntGT(sk_X509_push(untrusted, x509), 0);
+        if (EXPECT_FAIL())
+            X509_free(x509);
+        x509 = NULL;
+    }
+    ExpectNotNull(storeCtx = X509_STORE_CTX_new());
+    ExpectIntEQ(X509_STORE_CTX_init(storeCtx, SSL_CTX_get_cert_store(ctx),
+        leaf, untrusted), 1);
+    ExpectIntEQ(X509_verify_cert(storeCtx), 1);
+
+    X509_STORE_CTX_free(storeCtx);
+    sk_X509_pop_free(untrusted, X509_free);
+    X509_free(leaf);
+    wolfSSL_CTX_free(ctx);
+#endif
+    return EXPECT_RESULT();
+}

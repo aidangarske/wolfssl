@@ -2557,6 +2557,10 @@ typedef enum MimeStatus
 
 WOLFSSL_LOCAL int HashIdAlg(word32 oidSum);
 WOLFSSL_TEST_VIS int CalcHashId(const byte* data, word32 len, byte* hash);
+#ifndef IGNORE_NAME_CONSTRAINTS
+WOLFSSL_LOCAL int wc_local_ConfirmNameConstraints(const DecodedCert* ca,
+    DecodedCert* cert);
+#endif
 WOLFSSL_LOCAL int CalcHashId_ex(const byte* data, word32 len, byte* hash,
     int hashAlg);
 WOLFSSL_LOCAL int GetHashId(const byte* id, int length, byte* hash,
