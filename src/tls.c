@@ -18120,6 +18120,11 @@ int TLSX_GetRequestSize(WOLFSSL* ssl, byte msgType, word32* pLength)
 #ifdef HAVE_EXTENDED_MASTER
     if (msgType == client_hello && ssl->options.haveEMS &&
                   (!IsAtLeastTLSv1_3(ssl->version) || ssl->options.downgrade)) {
+        if ((word32)length + HELLO_EXT_SZ >
+                (WOLFSSL_MAX_16BIT - OPAQUE16_LEN)) {
+            WOLFSSL_MSG("TLSX_GetRequestSize extensions exceed word16");
+            return BUFFER_E;
+        }
         length += HELLO_EXT_SZ;
     }
 #endif
