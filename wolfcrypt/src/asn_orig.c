@@ -4916,6 +4916,14 @@ static int CheckCertSignature_ex(const byte* cert, word32 certSz, void* heap,
         if (CheckBitString(cert, &idx, &len, certSz, 1, NULL) < 0)
             ret = ASN_PARSE_E;
     }
+    if ((ret == 0) && (pubKey == NULL) && ca->selfOnly) {
+        /* The issuer's name picks the signer to stand in, if any. */
+        ret = CalcHashId_ex(cert + issuerIdx, issuerSz, hash,
+            HashIdAlg(signatureOID));
+        if (ret == 0)
+            ret = SignerMayVerify(cm, &ca, hash, cert + idx, (word32)len,
+                signatureOID);
+    }
 
     if (ret == 0) {
         if (pubKey != NULL) {
