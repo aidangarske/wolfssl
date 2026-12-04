@@ -914,6 +914,144 @@ static int wolfssl_pkcs7_read_bio(WOLFSSL_BIO* bio, void* heap, byte** data,
     return ret;
 }
 
+#ifndef IGNORE_KEY_EXTENSIONS
+/* Find the CertManager signer of x, other than x itself, that verification
+ * picks: 1 with its extendedKeyUsage, and whether it has one, when found. */
+static int wolfssl_pkcs7_cm_issuer_eku(WOLFSSL_CERT_MANAGER* cm,
+        const WOLFSSL_X509* x, byte* eku, int* ekuSet)
+{
+    int ret = 0;
+    Signer* ca = NULL;
+    WC_DECLARE_VAR(cert, DecodedCert, 1, 0);
+
+    WC_ALLOC_VAR_EX(cert, DecodedCert, 1, NULL, DYNAMIC_TYPE_DCERT,
+        return MEMORY_E);
+    InitDecodedCert(cert, x->derCert->buffer, x->derCert->length, cm->heap);
+    if (ParseCertRelative(cert, CERT_TYPE, NO_VERIFY, cm, NULL) != 0) {
+        ret = ASN_PARSE_E;
+    }
+    else if (!cert->selfIssued) {
+        /* The parse picks the signer of an issued cert as verification does. */
+        ca = cert->ca;
+    }
+    else {
+    #ifndef NO_SKID
+        if (cert->extAuthKeyIdSet) {
+            ca = wolfssl_local_GetCAByKeyId(cm, cert->extAuthKeyId,
+                cert->issuerHash);
+        }
+        if (ca == NULL)
+            ca = GetCAByName(cm, cert->issuerHash);
+    #else
+        ca = GetCA(cm, cert->issuerHash);
+    #endif
+        /* Only a CA with the cert's own key is the cert itself. */
+        if ((ca != NULL) && ((ca->publicKey == NULL) ||
+                ((ca->pubKeySize == cert->pubKeySize) &&
+                 (XMEMCMP(ca->publicKey, cert->publicKey,
+                     cert->pubKeySize) == 0)))) {
+            ca = NULL;
+        }
+        /* An anchor trusted as itself only vouches for no other cert. */
+        if ((ca != NULL) && ca->selfOnly) {
+            ca = wolfssl_local_GetCAForSigHash(cm, ca, cert->issuerHash,
+                NULL);
+        }
+    }
+    if ((ret == 0) && (ca != NULL)) {
+        *eku = ca->extKeyUsage;
+        *ekuSet = ca->extExtKeyUsageSet;
+        ret = 1;
+    }
+    FreeDecodedCert(cert);
+    WC_FREE_VAR_EX(cert, NULL, DYNAMIC_TYPE_DCERT);
+    return ret;
+}
+
+/* Report an unsuitable purpose at depth: 1 when the verify callback accepts. */
+static int wolfssl_pkcs7_purpose_waived(WOLFSSL_X509_STORE_CTX* ctx,
+        WOLFSSL_X509_STORE_CTX_verify_cb verifyCb, WOLFSSL_X509* cert,
+        int depth)
+{
+    ctx->current_cert = cert;
+    ctx->error = WOLFSSL_X509_V_ERR_INVALID_PURPOSE;
+    ctx->error_depth = depth;
+    return (verifyCb != NULL) && (X509StoreCallVerifyCb(ctx, verifyCb, 0) == 1);
+}
+
+/* As OpenSSL's S/MIME signing purpose: each extendedKeyUsage in the chain must
+ * list emailProtection and the signer's keyUsage must allow digitalSignature or
+ * nonRepudiation. The verify callback may accept each failure at its depth. */
+static int wolfssl_pkcs7_chain_purpose_ok(WOLFSSL_X509_STORE_CTX* ctx,
+        WOLFSSL_X509* signer)
+{
+    WOLFSSL_X509_STORE_CTX_verify_cb verifyCb = X509StoreGetVerifyCb(ctx);
+    WOLFSSL_X509* cert;
+    WOLFSSL_X509* top = signer;
+    WOLFSSL_X509* anchor = NULL;
+    int topDepth = 0;
+    int num;
+    int depth;
+    int bad;
+    int ret;
+    byte eku = 0;
+    int ekuSet = 0;
+    int ok = 1;
+
+    num = wolfSSL_sk_X509_num(ctx->chain);
+    if (num < 1)
+        num = 1;
+    for (depth = 0; ok && (depth < num); depth++) {
+        cert = (depth == 0) ? signer :
+            wolfSSL_sk_X509_value(ctx->chain, depth);
+        if (cert == NULL) {
+            ok = 0;
+        }
+        else {
+            if (cert->derCert != NULL) {
+                top = cert;
+                topDepth = depth;
+            }
+            bad = (cert->extKeyUsageSz > 0) &&
+                ((cert->extKeyUsage & EXTKEYUSE_EMAILPROT) == 0);
+            if ((depth == 0) && cert->keyUsageSet && ((cert->keyUsage &
+                    (KEYUSE_DIGITAL_SIG | KEYUSE_CONTENT_COMMIT)) == 0)) {
+                bad = 1;
+            }
+            if (bad)
+                ok = wolfssl_pkcs7_purpose_waived(ctx, verifyCb, cert, depth);
+        }
+    }
+
+    /* The anchor may be only a signer in the CertManager, with no cert or an
+     * empty one on the chain: check it as the issuer of the last real cert. */
+    if (ok && (top->derCert != NULL) && (ctx->store != NULL) &&
+            (ctx->store->cm != NULL)) {
+        ret = wolfssl_pkcs7_cm_issuer_eku(ctx->store->cm, top, &eku, &ekuSet);
+        if (ret < 0) {
+            ok = 0;
+        }
+        else if ((ret == 1) && ekuSet && ((eku & EXTKEYUSE_EMAILPROT) == 0)) {
+            if (topDepth + 1 < num) {
+                ok = wolfssl_pkcs7_purpose_waived(ctx, verifyCb,
+                    wolfSSL_sk_X509_value(ctx->chain, topDepth + 1),
+                    topDepth + 1);
+            }
+            else {
+                /* Without its DER the anchor has no cert on the chain: a
+                 * blank one stands in for it, as x509GetIssuerFromCM() does. */
+                anchor = wolfSSL_X509_new_ex(ctx->store->cm->heap);
+                ok = (anchor != NULL) && wolfssl_pkcs7_purpose_waived(ctx,
+                    verifyCb, anchor, topDepth + 1);
+                ctx->current_cert = top;
+                wolfSSL_X509_free(anchor);
+            }
+        }
+    }
+    return ok;
+}
+#endif
+
 int wolfSSL_PKCS7_verify(PKCS7* pkcs7, WOLFSSL_STACK* certs,
         WOLFSSL_X509_STORE* store, WOLFSSL_BIO* in, WOLFSSL_BIO* out, int flags)
 {
@@ -1034,6 +1172,14 @@ int wolfSSL_PKCS7_verify(PKCS7* pkcs7, WOLFSSL_STACK* certs,
                 wolfSSL_X509_STORE_CTX_free(ctx);
                 goto cleanup;
             }
+        #ifndef IGNORE_KEY_EXTENSIONS
+            if (!wolfssl_pkcs7_chain_purpose_ok(ctx, signer)) {
+                WOLFSSL_MSG("Signer chain not allowed to sign messages");
+                wolfSSL_sk_X509_pop_free(signers, NULL);
+                wolfSSL_X509_STORE_CTX_free(ctx);
+                goto cleanup;
+            }
+        #endif
         }
         wolfSSL_sk_X509_pop_free(signers, NULL);
         wolfSSL_X509_STORE_CTX_free(ctx);
