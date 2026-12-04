@@ -3388,6 +3388,10 @@ int Dtls13DoScheduledWork(WOLFSSL* ssl)
 
     WOLFSSL_ENTER("Dtls13DoScheduledWork");
 
+    /* The work stays scheduled until a suspended write record goes out. */
+    if (AsyncRecordSuspended(ssl))
+        return 0;
+
     ssl->dtls13SendingAckOrRtx = 1;
 
 #ifdef WOLFSSL_RW_THREADED
@@ -3470,6 +3474,11 @@ int Dtls13DoScheduledWork(WOLFSSL* ssl)
 int Dtls13RtxTimeout(WOLFSSL* ssl)
 {
     int ret = 0;
+
+    /* Nothing can be sent before a suspended write record: wait for the next
+     * timeout. */
+    if (AsyncRecordSuspended(ssl))
+        return 0;
 
     /* We don't want to send acks until we have done version
      * negotiation in the SH or have received a unified header in the
